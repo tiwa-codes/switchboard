@@ -1,0 +1,38 @@
+{
+  "name": "@switchboard/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p ${PORT:-3000}",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "e2e": "playwright test",
+    "mock-call": "tsx scripts/mock-call.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/space-grotesk": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@switchboard/engine": "workspace:*",
+    "@switchboard/queue": "workspace:*",
+    "@xyflow/react": "12.12.1",
+    "next": "^15.5.0",
+    "pg": "8.23.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0",
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "^22",
+    "@types/pg": "8.23.1",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "tailwindcss": "4.3.5",
+    "tsx": "^4.20.0",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "name": "switchboard",
+  "private": true,
+  "version": "0.1.0",
+  "description": "An open-source call centre kit: visual IVR builder, call simulator, Postgres-backed queue engine and live wallboard.",
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "dev": "pnpm --filter @switchboard/web dev",
+    "build": "pnpm --filter @switchboard/web build",
+    "test": "pnpm -r --if-present test",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "db:up": "docker compose up -d db",
+    "e2e": "pnpm --filter @switchboard/web e2e"
+  },
+  "engines": { "node": ">=20" }
+}
