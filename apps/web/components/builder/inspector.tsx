@@ -172,6 +172,24 @@ export function Inspector({ nodeId, data, issues, onChange, onDelete }: Props) {
         </>
       )}
 
+      {data.kind === "lookup" && (
+        <>
+          <Field label="Data source" hint="The demo knows customers (by phone) and meters (by meter number).">
+            <input className="field" value={data.source} onChange={(e) => set({ source: e.target.value })} list="sources" />
+            <datalist id="sources">
+              <option value="customers" />
+              <option value="meters" />
+            </datalist>
+          </Field>
+          <Field label="Look up the value of" hint="caller is the caller's number; or any collected variable.">
+            <input className="field" value={data.key} onChange={(e) => set({ key: e.target.value })} />
+          </Field>
+          <Field label="Save fields as" hint={`Fields come back as {{${data.saveAs}_name}} and so on.`}>
+            <input className="field" value={data.saveAs} onChange={(e) => set({ saveAs: e.target.value })} />
+          </Field>
+        </>
+      )}
+
       {data.kind === "queue" && (
         <>
           <Field label="Queue" hint="The live floor runs tokens, outages and general.">

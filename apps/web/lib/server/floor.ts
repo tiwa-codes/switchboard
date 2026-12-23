@@ -1,5 +1,6 @@
 import { TransitionError, type Agent, type QueueStore } from "@switchboard/queue";
 import type pg from "pg";
+import { screenPop } from "../crm";
 import { YOU } from "./db";
 
 /**
@@ -9,6 +10,8 @@ import { YOU } from "./db";
  * callers, impatient callers hang up, and calls that wait too long overflow.
  * Everything goes through the same QueueStore API a real deployment would
  * use, so the wallboard is showing the real engine at work, not an animation.
+ *
+ * With traffic off the bots log out, so the floor is yours alone.
  */
 
 export type TrafficLevel = "off" | "steady" | "busy" | "surge";
@@ -69,6 +72,8 @@ export class Floor {
   constructor(
     private readonly store: QueueStore,
     private readonly pool: pg.Pool,
+    /** Tests turn generated callers off to control exactly who calls. */
+    private readonly opts: { arrivals?: boolean } = {},
   ) {}
 
   start() {
@@ -89,6 +94,8 @@ export class Floor {
       await this.arrivals();
       await this.callersGiveUp();
       await this.store.sweepOverflow();
+      await this.staff();
+      for (const offer of await this.store.dispatch()) this.patience.delete(offer.callId);
       await this.work();
     } catch (err) {
       console.error("[floor] tick failed", err);
@@ -98,18 +105,20 @@ export class Floor {
   }
 
   private async arrivals() {
+    if (this.opts.arrivals === false) return;
     const mean = (TRAFFIC_RATES[this.level] / 60) * (TICK_MS / 1000);
     const n = poisson(mean);
     for (let i = 0; i < n; i++) {
       const pick = pickQueue();
-      const context: Record<string, string> = { source: "traffic" };
-      if (pick.queue === "tokens") context.meterNumber = Math.floor(rand(1e10, 9.9e10)).toString();
+      const caller = fakeCaller();
+      const vars: Record<string, string> = {};
+      if (pick.queue === "tokens") vars.meterNumber = Math.floor(rand(1e10, 9.9e10)).toString();
       const call = await this.store.enqueue({
         queue: pick.queue,
-        caller: fakeCaller(),
+        caller,
         priority: pick.priority,
         maxWaitSeconds: 75,
-        context,
+        context: { ...screenPop(caller, vars), ...vars, source: "traffic" },
       });
       // Most callers would rather wait than hang up; some won't.
       this.patience.set(call.id, Date.now() + rand(25, 140) * 1000);
@@ -126,8 +135,18 @@ export class Floor {
     }
   }
 
+  /** Bots log in while traffic runs and log out (after finishing their call) when it stops. */
+  private async staff() {
+    const on = this.level !== "off";
+    await this.pool.query(
+      `update sb_agents set status = $1, status_since = now()
+        where is_bot and status = $2`,
+      on ? ["available", "offline"] : ["offline", "available"],
+    );
+  }
+
   private async work() {
-    const { rows } = await this.pool.query("select * from sb_agents order by is_bot, random()");
+    const { rows } = await this.pool.query("select * from sb_agents where status in ('ringing', 'on_call', 'wrap_up')");
     const agents: Agent[] = rows.map((r) => ({
       id: r.id,
       name: r.name,
@@ -136,6 +155,7 @@ export class Floor {
       queues: r.queues,
       currentCallId: r.current_call_id,
       isBot: r.is_bot,
+      role: r.role,
     }));
     const now = Date.now();
     for (const agent of agents) {
@@ -151,33 +171,25 @@ export class Floor {
 
   private async bot(agent: Agent, now: number) {
     switch (agent.status) {
-      case "offline":
-        await this.store.setAvailability(agent.id, true);
-        return;
-      case "available": {
-        const call = await this.store.claimNext(agent.id);
-        if (call) this.patience.delete(call.id);
-        return;
-      }
       case "ringing":
         if (this.isDue(agent, now, rand(1.2, 3))) await this.store.answer(agent.id, agent.currentCallId!);
         return;
       case "on_call":
-        if (this.isDue(agent, now, rand(8, 28))) await this.store.complete(agent.id, agent.currentCallId!);
+        if (this.isDue(agent, now, rand(10, 30))) await this.store.complete(agent.id, agent.currentCallId!);
         return;
       case "wrap_up":
-        if (this.isDue(agent, now, rand(2, 5))) await this.store.finishWrapUp(agent.id);
+        if (this.isDue(agent, now, rand(2, 5))) {
+          await this.store.finishWrapUp(agent.id);
+          if (this.level === "off") await this.store.setAvailability(agent.id, false);
+        }
         return;
     }
   }
 
-  /** The human desk is driven from the browser. The floor only offers calls and handles timeouts. */
+  /** The human desk is driven from the browser. The floor only handles timeouts. */
   private async human(agent: Agent, now: number) {
     if (agent.id !== YOU.id) return;
-    if (agent.status === "available") {
-      const call = await this.store.claimNext(agent.id);
-      if (call) this.patience.delete(call.id);
-    } else if (agent.status === "ringing" && this.isDue(agent, now, YOU_RING_SECONDS)) {
+    if (agent.status === "ringing" && this.isDue(agent, now, YOU_RING_SECONDS)) {
       // An unanswered offer goes back to the queue and the desk goes not ready,
       // the way most contact centre software treats a missed call.
       await this.store.decline(agent.id, agent.currentCallId!);

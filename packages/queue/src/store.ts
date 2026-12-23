@@ -3,6 +3,50 @@ import { SCHEMA_SQL } from "./schema";
 
 export type AgentStatus = "offline" | "available" | "ringing" | "on_call" | "wrap_up";
 export type CallStatus = "waiting" | "offered" | "connected" | "completed" | "abandoned" | "overflowed";
+export type AgentRole = "agent" | "supervisor";
+export type MonitorMode = "listen" | "whisper" | "barge";
+export type CallbackReason = "abandoned" | "overflowed" | "voicemail";
+
+/** Who asked for a change, recorded in the audit log. */
+export interface Actor {
+  actor: string;
+  via?: "ui" | "copilot" | "system" | "webhook";
+}
+
+export interface Callback {
+  id: string;
+  caller: string;
+  queue: string;
+  reason: CallbackReason;
+  status: "pending" | "claimed" | "done" | "dropped";
+  attempts: number;
+  notBefore: Date;
+  claimedBy: string | null;
+  createdAt: Date;
+}
+
+export interface Monitor {
+  id: string;
+  callId: string;
+  supervisorId: string;
+  mode: MonitorMode;
+  startedAt: Date;
+}
+
+/**
+ * Who hears whom in each monitoring mode. The supervisor always hears both
+ * sides. A softphone (roadmap) mixes audio from this table.
+ */
+export function audioRouting(mode: MonitorMode) {
+  return {
+    supervisorHearsCall: true,
+    agentHearsSupervisor: mode !== "listen",
+    callerHearsSupervisor: mode === "barge",
+  };
+}
+
+/** Callbacks that fail to reach the caller are retried this many times in total. */
+export const MAX_CALLBACK_ATTEMPTS = 3;
 
 export interface Call {
   id: string;
@@ -28,6 +72,7 @@ export interface Agent {
   queues: string[];
   currentCallId: string | null;
   isBot: boolean;
+  role: AgentRole;
 }
 
 /** Raised when a call or agent is not in the state an operation needs. */
@@ -62,7 +107,31 @@ const toAgent = (r: QueryResultRow): Agent => ({
   queues: r.queues,
   currentCallId: r.current_call_id,
   isBot: r.is_bot,
+  role: r.role ?? "agent",
 });
+
+const toCallback = (r: QueryResultRow): Callback => ({
+  id: r.id,
+  caller: r.caller,
+  queue: r.queue,
+  reason: r.reason,
+  status: r.status,
+  attempts: r.attempts,
+  notBefore: r.not_before,
+  claimedBy: r.claimed_by,
+  createdAt: r.created_at,
+});
+
+const toMonitor = (r: QueryResultRow): Monitor => ({
+  id: r.id,
+  callId: r.call_id,
+  supervisorId: r.supervisor_id,
+  mode: r.mode,
+  startedAt: r.started_at,
+});
+
+/** Agents who are monitoring a call are busy and are not offered calls. */
+const NOT_MONITORING = "not exists (select 1 from sb_monitors m where m.supervisor_id = sb_agents.id and m.ended_at is null)";
 
 /**
  * The queue engine. Every state change happens inside one transaction that
@@ -92,12 +161,12 @@ export class QueueStore {
     );
   }
 
-  async upsertAgent(a: { id: string; name: string; queues: string[]; isBot?: boolean }): Promise<Agent> {
+  async upsertAgent(a: { id: string; name: string; queues: string[]; isBot?: boolean; role?: AgentRole }): Promise<Agent> {
     const { rows } = await this.pool.query(
-      `insert into sb_agents (id, name, queues, is_bot) values ($1, $2, $3, $4)
-       on conflict (id) do update set name = excluded.name, queues = excluded.queues, is_bot = excluded.is_bot
+      `insert into sb_agents (id, name, queues, is_bot, role) values ($1, $2, $3, $4, $5)
+       on conflict (id) do update set name = excluded.name, queues = excluded.queues, is_bot = excluded.is_bot, role = excluded.role
        returning *`,
-      [a.id, a.name, a.queues, a.isBot ?? false],
+      [a.id, a.name, a.queues, a.isBot ?? false, a.role ?? "agent"],
     );
     return toAgent(rows[0]!);
   }
@@ -128,13 +197,69 @@ export class QueueStore {
   }
 
   /** Log in or out. Only allowed while the agent is not handling a call. */
-  async setAvailability(agentId: string, available: boolean): Promise<Agent> {
+  async setAvailability(agentId: string, available: boolean, by?: Actor): Promise<Agent> {
     return this.tx(async (db) => {
       const agent = await this.lockAgent(db, agentId);
       if (agent.status === "ringing" || agent.status === "on_call") {
         throw new TransitionError(`${agent.name} is ${agent.status.replace("_", " ")} and cannot change availability.`);
       }
+      if (by) await this.audit(db, by, available ? "agent.available" : "agent.offline", agent.name);
       return this.setAgent(db, agentId, available ? "available" : "offline", null);
+    });
+  }
+
+  /** Change which queues an agent serves. Takes effect from their next call. */
+  async setQueues(agentId: string, queues: string[], by: Actor): Promise<Agent> {
+    return this.tx(async (db) => {
+      const agent = await this.lockAgent(db, agentId);
+      const unique = [...new Set(queues)];
+      if (unique.length === 0) throw new TransitionError("An agent needs at least one queue.");
+      const known = await db.query("select id from sb_queues where id = any($1::text[])", [unique]);
+      if (known.rowCount !== unique.length) {
+        const missing = unique.filter((q) => !known.rows.some((r) => r.id === q));
+        throw new TransitionError(`Unknown queue: ${missing.join(", ")}.`);
+      }
+      const { rows } = await db.query("update sb_agents set queues = $2 where id = $1 returning *", [agentId, unique]);
+      await this.audit(db, by, "agent.queues", agent.name, { from: agent.queues, to: unique });
+      return toAgent(rows[0]!);
+    });
+  }
+
+  /**
+   * Offer waiting calls to the agents who have been idle longest.
+   *
+   * Pull based claiming (claimNext) rewards whoever asks first. A dispatcher
+   * that walks the line in order and hands each call to the longest idle
+   * agent who serves that queue spreads work fairly. Both calls and agents
+   * are taken with SKIP LOCKED, so several dispatchers can run at once.
+   */
+  async dispatch(limit = 25): Promise<{ callId: string; agentId: string }[]> {
+    return this.tx(async (db) => {
+      const { rows: calls } = await db.query(
+        `select id, queue from sb_calls where status = 'waiting'
+          order by priority desc, enqueued_at, id
+          limit $1 for update skip locked`,
+        [limit],
+      );
+      const offers: { callId: string; agentId: string }[] = [];
+      for (const call of calls) {
+        const { rows: agents } = await db.query(
+          `select id from sb_agents
+            where status = 'available' and $1 = any(queues) and ${NOT_MONITORING}
+            order by status_since, id
+            limit 1 for update skip locked`,
+          [call.queue],
+        );
+        const agentId = agents[0]?.id as string | undefined;
+        if (!agentId) continue;
+        await db.query(
+          `update sb_calls set status = 'offered', agent_id = $2, offered_at = now(), offers = offers + 1 where id = $1`,
+          [call.id, agentId],
+        );
+        await this.setAgent(db, agentId, "ringing", call.id);
+        offers.push({ callId: call.id, agentId });
+      }
+      return offers;
     });
   }
 
@@ -149,7 +274,7 @@ export class QueueStore {
   async claimNext(agentId: string): Promise<Call | null> {
     return this.tx(async (db) => {
       const { rows: agents } = await db.query(
-        "select * from sb_agents where id = $1 and status = 'available' for update",
+        `select * from sb_agents where id = $1 and status = 'available' and ${NOT_MONITORING} for update`,
         [agentId],
       );
       const agent = agents[0];
@@ -200,6 +325,7 @@ export class QueueStore {
       await this.expectAgent(db, agentId, "on_call", callId);
       const call = await this.moveCall(db, callId, "connected", "completed", "ended_at = now()");
       await this.setAgent(db, agentId, "wrap_up", null);
+      await db.query("update sb_monitors set ended_at = now() where call_id = $1 and ended_at is null", [callId]);
       return call;
     });
   }
@@ -248,6 +374,147 @@ export class QueueStore {
        returning c.*`,
     );
     return rows.map(toCall);
+  }
+
+  // -------------------------------------------------------------- callbacks
+
+  /** A caller left a voicemail or asked to be called back. Repeat requests merge into one. */
+  async requestCallback(input: { caller: string; queue: string; reason: CallbackReason; sourceCallId?: string }): Promise<Callback | null> {
+    const { rows } = await this.pool.query(
+      `insert into sb_callbacks (caller, queue, reason, source_call_id) values ($1, $2, $3, $4)
+       on conflict do nothing returning *`,
+      [input.caller, input.queue, input.reason, input.sourceCallId ?? null],
+    );
+    return rows[0] ? toCallback(rows[0]) : null;
+  }
+
+  /** Give an agent the oldest due callback from their queues. One at a time per agent. */
+  async claimCallback(agentId: string, by?: Actor): Promise<Callback | null> {
+    return this.tx(async (db) => {
+      const agent = await this.lockAgent(db, agentId);
+      if (agent.status === "ringing" || agent.status === "on_call") {
+        throw new TransitionError(`${agent.name} is busy with a call.`);
+      }
+      const held = await db.query("select 1 from sb_callbacks where claimed_by = $1 and status = 'claimed'", [agentId]);
+      if (held.rowCount) throw new TransitionError(`${agent.name} already has a callback open.`);
+      const { rows } = await db.query(
+        `update sb_callbacks set status = 'claimed', claimed_by = $1
+          where id = (
+            select id from sb_callbacks
+             where status = 'pending' and not_before <= now() and queue = any($2::text[])
+             order by created_at, id
+             limit 1 for update skip locked)
+         returning *`,
+        [agentId, agent.queues],
+      );
+      if (!rows[0]) return null;
+      await this.audit(db, by ?? { actor: agent.name }, "callback.claim", rows[0].caller);
+      return toCallback(rows[0]);
+    });
+  }
+
+  /**
+   * Record how a callback went. "no_answer" puts it back in the list after a
+   * short delay, until MAX_CALLBACK_ATTEMPTS, then drops it.
+   */
+  async resolveCallback(agentId: string, callbackId: string, outcome: "reached" | "no_answer", by?: Actor): Promise<Callback> {
+    return this.tx(async (db) => {
+      const { rows } = await db.query(
+        "select * from sb_callbacks where id = $1 and claimed_by = $2 and status = 'claimed' for update",
+        [callbackId, agentId],
+      );
+      const cb = rows[0];
+      if (!cb) throw new TransitionError("That callback is not open on your desk.");
+      const attempts = cb.attempts + 1;
+      const next =
+        outcome === "reached"
+          ? await db.query(
+              `update sb_callbacks set status = 'done', attempts = $2, closed_at = now() where id = $1 returning *`,
+              [callbackId, attempts],
+            )
+          : attempts >= MAX_CALLBACK_ATTEMPTS
+            ? await db.query(
+                `update sb_callbacks set status = 'dropped', attempts = $2, claimed_by = null, closed_at = now() where id = $1 returning *`,
+                [callbackId, attempts],
+              )
+            : await db.query(
+                `update sb_callbacks set status = 'pending', attempts = $2, claimed_by = null,
+                        not_before = now() + interval '2 minutes' where id = $1 returning *`,
+                [callbackId, attempts],
+              );
+      await this.audit(db, by ?? { actor: agentId }, `callback.${outcome}`, cb.caller, { attempts });
+      return toCallback(next.rows[0]!);
+    });
+  }
+
+  // ------------------------------------------------------------- monitoring
+
+  /**
+   * Attach a supervisor to a connected call, or change how they are attached.
+   * Supervisors only, never to their own call, one supervisor per call, and a
+   * supervisor watches one call at a time.
+   */
+  async monitor(supervisorId: string, callId: string, mode: MonitorMode, by?: Actor): Promise<Monitor> {
+    return this.tx(async (db) => {
+      const sup = await this.lockAgent(db, supervisorId);
+      if (sup.role !== "supervisor") throw new TransitionError(`${sup.name} is not a supervisor.`);
+      if (sup.status === "ringing" || sup.status === "on_call") {
+        throw new TransitionError(`${sup.name} is on a call and cannot monitor another.`);
+      }
+      const { rows: calls } = await db.query("select * from sb_calls where id = $1 for update", [callId]);
+      const call = calls[0];
+      if (!call || call.status !== "connected") throw new TransitionError("You can only monitor a call that is connected.");
+      if (call.agent_id === supervisorId) throw new TransitionError("You cannot monitor your own call.");
+
+      const { rows: current } = await db.query(
+        "select * from sb_monitors where call_id = $1 and ended_at is null for update",
+        [callId],
+      );
+      const who = by ?? { actor: sup.name };
+      if (current[0] && current[0].supervisor_id !== supervisorId) {
+        throw new TransitionError("Another supervisor is already on this call.");
+      }
+      if (current[0]) {
+        const { rows } = await db.query("update sb_monitors set mode = $2 where id = $1 returning *", [current[0].id, mode]);
+        await this.audit(db, who, `monitor.${mode}`, call.caller, { callId, from: current[0].mode });
+        return toMonitor(rows[0]!);
+      }
+      await db.query("update sb_monitors set ended_at = now() where supervisor_id = $1 and ended_at is null", [supervisorId]);
+      const { rows } = await db.query(
+        "insert into sb_monitors (call_id, supervisor_id, mode) values ($1, $2, $3) returning *",
+        [callId, supervisorId, mode],
+      );
+      await this.audit(db, who, `monitor.${mode}`, call.caller, { callId });
+      return toMonitor(rows[0]!);
+    });
+  }
+
+  async stopMonitoring(supervisorId: string, by?: Actor): Promise<boolean> {
+    return this.tx(async (db) => {
+      const { rows } = await db.query(
+        "update sb_monitors set ended_at = now() where supervisor_id = $1 and ended_at is null returning call_id",
+        [supervisorId],
+      );
+      if (rows[0]) await this.audit(db, by ?? { actor: supervisorId }, "monitor.stop", rows[0].call_id);
+      return rows.length > 0;
+    });
+  }
+
+  async activeMonitor(supervisorId: string): Promise<Monitor | null> {
+    const { rows } = await this.pool.query("select * from sb_monitors where supervisor_id = $1 and ended_at is null", [supervisorId]);
+    return rows[0] ? toMonitor(rows[0]) : null;
+  }
+
+  // ------------------------------------------------------------------ audit
+
+  async audit(db: PoolClient | Pool, by: Actor, action: string, subject?: string, detail: Record<string, unknown> = {}) {
+    await db.query("insert into sb_audit (actor, via, action, subject, detail) values ($1, $2, $3, $4, $5)", [
+      by.actor,
+      by.via ?? "ui",
+      action,
+      subject ?? null,
+      detail,
+    ]);
   }
 
   // ---------------------------------------------------------------- helpers

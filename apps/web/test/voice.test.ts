@@ -1,6 +1,7 @@
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { QueueStore } from "@switchboard/queue";
+import { demoFlow } from "@switchboard/engine";
 import { ready } from "@/lib/server/db";
 import { handleAtCallback } from "@/lib/server/voice";
 import { Floor, poisson } from "@/lib/server/floor";
@@ -16,10 +17,14 @@ let store: QueueStore;
 
 beforeAll(async () => {
   ({ pool, store } = await ready());
+  // Tests assume the current sample flow is the one on the line.
+  await pool.query("update sb_flows set graph = $1 where id = 'published'", [JSON.stringify(demoFlow)]);
 });
 
 beforeEach(async () => {
-  await pool.query("truncate sb_ivr_sessions, sb_calls cascade");
+  await pool.query("truncate sb_ivr_sessions, sb_callbacks, sb_monitors, sb_audit, sb_calls cascade");
+  // Only the seeded demo staff: tests elsewhere may have left agents in a shared database.
+  await pool.query("delete from sb_agents where id <> 'you' and id not like 'bot-%'");
   await pool.query("update sb_agents set status = 'offline', current_call_id = null");
 });
 
@@ -33,13 +38,14 @@ function callback(session: string, fields: Record<string, string> = {}, query = 
 }
 
 describe("Africa's Talking callback handler", () => {
-  it("walks a caller from the menu into the queue with their meter number attached", async () => {
+  it("greets a known caller, reads back their balance and queues them as verified", async () => {
     const first = await callback("s1");
-    expect(first).toContain("<GetDigits");
+    expect(first).toContain("<Say>Hello Bisi, good to hear from you.</Say>");
     expect(first).toContain("For token problems, press 1.");
 
     expect(await callback("s1", { dtmfDigits: "1" })).toContain("Enter your 11 digit meter number");
     const queued = await callback("s1", { dtmfDigits: "45012345678" });
+    expect(queued).toContain("has 3.2 units left");
     expect(queued).toContain('<Enqueue name="tokens"/>');
 
     const { rows } = await pool.query("select queue, caller, status, context from sb_calls");
@@ -48,9 +54,30 @@ describe("Africa's Talking callback handler", () => {
         queue: "tokens",
         caller: "+2348031234567",
         status: "waiting",
-        context: expect.objectContaining({ meterNumber: "45012345678", source: "africastalking" }),
+        context: expect.objectContaining({
+          meterNumber: "45012345678",
+          customerName: "Bisi Adeyemi",
+          verification: "verified",
+          source: "africastalking",
+        }),
       },
     ]);
+  });
+
+  it("marks a caller who only matches on phone number as unverified", async () => {
+    await callback("s1b");
+    await callback("s1b", { dtmfDigits: "1" });
+    await callback("s1b", { dtmfDigits: "45098765432" }); // someone else's meter
+    const { rows } = await pool.query("select context from sb_calls");
+    expect(rows[0].context).toMatchObject({ verification: "phone_match", customerName: "Bisi Adeyemi" });
+  });
+
+  it("puts a voicemail caller on the callback list", async () => {
+    const closed = new Date("2026-12-27T22:00:00Z");
+    const form = new URLSearchParams({ sessionId: "vm1", isActive: "1", callerNumber: "+2348051112233" });
+    expect(await handleAtCallback({ pool, store }, form, new URLSearchParams(), CB, closed)).toContain("<Record");
+    const { rows } = await pool.query("select caller, reason, status from sb_callbacks");
+    expect(rows).toEqual([{ caller: "+2348051112233", reason: "voicemail", status: "pending" }]);
   });
 
   it("follows the timeout redirect and falls back after too many silent attempts", async () => {
@@ -104,20 +131,24 @@ describe("simulated floor", () => {
     expect(total / n).toBeCloseTo(0.3, 1);
   });
 
-  it("bots log in, take a waiting call and answer it", async () => {
-    const floor = new Floor(store, pool);
-    floor.level = "off";
+  it("logs bots in while traffic runs and hands a waiting call to one", async () => {
+    const floor = new Floor(store, pool, { arrivals: false });
+    floor.level = "steady";
     const call = await store.enqueue({ queue: "general", caller: "+2348000000009" });
-    await floor.tick(); // bots go available
-    await floor.tick(); // one claims the call and starts ringing
+    await floor.tick();
     const offered = await store.getCall(call.id);
     expect(offered?.status).toBe("offered");
     expect(offered?.agentId).toMatch(/^bot-/);
   });
 
-  it("offers the human desk first and takes the call back if it rings out", async () => {
-    const floor = new Floor(store, pool);
+  it("sends the bots home when traffic stops, so calls come to your desk", async () => {
+    const floor = new Floor(store, pool, { arrivals: false });
+    floor.level = "steady";
+    await floor.tick();
     floor.level = "off";
+    await floor.tick();
+    const { rows } = await pool.query("select count(*)::int as n from sb_agents where is_bot and status <> 'offline'");
+    expect(rows[0].n).toBe(0);
     await store.setAvailability("you", true);
     const call = await store.enqueue({ queue: "tokens", caller: "+2348000000010" });
     await floor.tick();

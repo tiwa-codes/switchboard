@@ -208,6 +208,11 @@ function checkFields(
       if (d.hours.days.length === 0) error("BAD_HOURS", "Pick at least one open day.", at);
       break;
     }
+    case "lookup":
+      if (blank(d.source)) error("MISSING_FIELD", "Choose a data source to look up.", at);
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(d.key)) error("MISSING_FIELD", "Look up a variable, like caller or meterNumber.", at);
+      if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(d.saveAs)) error("MISSING_FIELD", "Name the result, like customer.", at);
+      break;
     case "queue":
       if (blank(d.queue)) error("MISSING_FIELD", "Choose which queue the caller joins.", at);
       if (d.maxWaitSeconds < 5) error("INVALID_RANGE", "Max wait must be at least 5 seconds.", at);

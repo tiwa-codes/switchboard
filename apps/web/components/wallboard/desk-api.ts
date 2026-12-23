@@ -1,0 +1,12 @@
+"use client";
+
+/** POST a desk action. Resolves to the error message, or null on success. */
+export async function deskAction(action: string, extra: Record<string, unknown> = {}): Promise<string | null> {
+  const res = await fetch("/api/desk", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...extra }),
+  }).catch(() => null);
+  if (res?.ok) return null;
+  return (await res?.json().catch(() => null))?.error ?? "Could not reach the server.";
+}

@@ -7,7 +7,8 @@ export type CallInput =
   | { type: "timeout" }
   | { type: "agent_answered"; agent: string }
   | { type: "queue_overflow" }
-  | { type: "caller_hangup" };
+  | { type: "caller_hangup" }
+  | { type: "lookup_result"; found: boolean; fields?: Record<string, string> };
 
 /** What the telephony layer should do next. Provider adapters render these. */
 export type Action =
@@ -23,9 +24,11 @@ export type Action =
   | { type: "enqueue"; queue: string; holdMessage: string; maxWaitSeconds: number; priority: number }
   | { type: "record"; prompt: string; maxSeconds: number }
   | { type: "dial"; to: string; announce: string }
-  | { type: "hangup" };
+  | { type: "hangup" }
+  /** Ask the host to fetch data. Never sent to the phone network; see resolveLookups(). */
+  | { type: "lookup"; source: string; key: string; value: string };
 
-export type SessionStatus = "awaiting_input" | "queued" | "connected" | "ended";
+export type SessionStatus = "awaiting_input" | "awaiting_lookup" | "queued" | "connected" | "ended";
 
 export type EndReason = "hangup" | "transfer" | "voicemail" | "connected" | "caller_hangup";
 
@@ -131,6 +134,20 @@ export function advance(
       if (input.type === "timeout") return retry(flow, session, node, actions, trace, now, "No digits entered");
       break;
     }
+    case "lookup": {
+      if (input.type === "lookup_result") {
+        const d = node.data;
+        const port = input.found ? "found" : "not_found";
+        if (input.found) {
+          for (const [field, value] of Object.entries(input.fields ?? {})) {
+            if (/^[a-zA-Z][a-zA-Z0-9]*$/.test(field)) session.vars[`${d.saveAs}_${field}`] = String(value);
+          }
+        }
+        trace.push({ nodeId: node.id, via: port, note: input.found ? `Found ${d.source} record` : `No ${d.source} record` });
+        return run(flow, session, node.next[port]!, actions, trace, now);
+      }
+      break;
+    }
     case "queue": {
       if (input.type === "agent_answered") {
         trace.push({ nodeId: node.id, note: `Connected to ${input.agent}` });
@@ -206,6 +223,14 @@ function run(
       case "menu":
       case "collect":
         return park(session, node, actions, trace);
+      case "lookup": {
+        const value = session.vars[d.key] ?? "";
+        actions.push({ type: "lookup", source: d.source, key: d.key, value });
+        trace.push({ nodeId: id, note: `Looking up ${d.key} in ${d.source}` });
+        session.nodeId = id;
+        session.status = "awaiting_lookup";
+        return { session, actions, trace };
+      }
       case "queue":
         actions.push({
           type: "enqueue",
@@ -271,6 +296,39 @@ function nodeAt(flow: CompiledFlow, id: string): CompiledNode {
   const node = flow.nodes[id];
   if (!node) throw new FlowError(`Unknown node ${id}`);
   return node;
+}
+
+export type LookupFn = (source: string, value: string) => Promise<Record<string, string> | null>;
+
+/**
+ * Run any lookups a step asked for and continue the call, merging all the
+ * actions and hops into one result. The engine stays pure: the host decides
+ * how a source is queried (a database, an HTTP API, a fixture in tests).
+ */
+export async function resolveLookups(
+  flow: CompiledFlow,
+  result: StepResult,
+  lookup: LookupFn,
+  opts: { now?: Date } = {},
+): Promise<StepResult> {
+  let current = result;
+  const actions = result.actions.filter((a) => a.type !== "lookup");
+  const trace = [...result.trace];
+  for (let i = 0; current.session.status === "awaiting_lookup"; i++) {
+    if (i >= MAX_HOPS) throw new FlowError("Too many lookups in a row.");
+    const ask = [...current.actions].reverse().find((a) => a.type === "lookup");
+    if (!ask || ask.type !== "lookup") throw new FlowError("Call is waiting on a lookup that was never requested.");
+    let fields: Record<string, string> | null = null;
+    try {
+      fields = ask.value ? await lookup(ask.source, ask.value) : null;
+    } catch {
+      fields = null; // a failed lookup takes the not_found path rather than dropping the call
+    }
+    current = advance(flow, current.session, { type: "lookup_result", found: !!fields, fields: fields ?? undefined }, opts);
+    actions.push(...current.actions.filter((a) => a.type !== "lookup"));
+    trace.push(...current.trace);
+  }
+  return { session: current.session, actions, trace };
 }
 
 /** Replace {{name}} with a collected variable. Unknown names render empty. */

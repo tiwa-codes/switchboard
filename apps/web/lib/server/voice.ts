@@ -5,12 +5,14 @@ import {
   inputFromAtRequest,
   parseAtVoiceRequest,
   renderAtXml,
+  resolveLookups,
   startCall,
   type CallSession,
   type FlowGraph,
   type StepResult,
 } from "@switchboard/engine";
 import type { QueueStore } from "@switchboard/queue";
+import { lookup, screenPop } from "../crm";
 import type pg from "pg";
 
 const EMPTY = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
@@ -54,7 +56,12 @@ export async function handleAtCallback(
         await db.query("commit");
         return sorry("Sorry, this line is not set up yet. Please call back later.");
       }
-      step = startCall(compiled.flow, { callId: req.sessionId, caller: req.callerNumber, now });
+      step = await resolveLookups(
+        compiled.flow,
+        startCall(compiled.flow, { callId: req.sessionId, caller: req.callerNumber, now }),
+        lookup,
+        { now },
+      );
     } else {
       graph = row.graph;
       const compiled = compile(graph);
@@ -66,7 +73,7 @@ export async function handleAtCallback(
         if (input?.type === "caller_hangup" && callId) await deps.store.abandon(callId);
         return EMPTY;
       }
-      step = advance(compiled.flow, row.session, input, { now });
+      step = await resolveLookups(compiled.flow, advance(compiled.flow, row.session, input, { now }), lookup, { now });
       if (input.type === "caller_hangup") {
         await db.query("update sb_ivr_sessions set session = $2, updated_at = now() where id = $1", [
           req.sessionId,
@@ -85,9 +92,12 @@ export async function handleAtCallback(
         caller: req.callerNumber,
         priority: enqueue.priority,
         maxWaitSeconds: enqueue.maxWaitSeconds,
-        context: { ...step.session.vars, source: "africastalking" },
+        context: { ...screenPop(req.callerNumber, step.session.vars), source: "africastalking" },
       });
       callId = call.id;
+    }
+    if (step.session.status === "ended" && step.session.endReason === "voicemail") {
+      await deps.store.requestCallback({ caller: req.callerNumber, queue: "general", reason: "voicemail" });
     }
 
     await db.query(

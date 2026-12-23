@@ -113,6 +113,9 @@ export function renderAtXml(actions: Action[], opts: RenderOptions): string {
       case "hangup":
         // The call ends when the response runs out of actions.
         break;
+      case "lookup":
+        // Resolved by the host before rendering; nothing to send to the network.
+        break;
     }
   }
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${out.join("")}</Response>`;

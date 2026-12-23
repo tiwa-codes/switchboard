@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "pnpm --filter @switchboard/web dev",
     "build": "pnpm --filter @switchboard/web build",
-    "test": "pnpm -r --if-present test",
+    "test": "pnpm -r --workspace-concurrency=1 --if-present test",
     "typecheck": "pnpm -r --if-present typecheck",
     "db:up": "docker compose up -d db",
     "e2e": "pnpm --filter @switchboard/web e2e"

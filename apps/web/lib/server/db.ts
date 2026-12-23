@@ -37,7 +37,7 @@ export const BOTS = [
 ];
 
 /** The person using the demo gets a desk of their own. */
-export const YOU = { id: "you", name: "You", queues: ["tokens", "outages", "general"] };
+export const YOU = { id: "you", name: "You", queues: ["tokens", "outages", "general"], role: "supervisor" as const };
 
 interface Runtime {
   pool: pg.Pool;
@@ -65,6 +65,8 @@ export function runtime(): Runtime {
       for (const q of QUEUES) await store.upsertQueue(q);
       for (const b of BOTS) await store.upsertAgent({ ...b, isBot: true });
       await store.upsertAgent({ ...YOU, isBot: false });
+      // Bots start logged out; the floor logs them in when traffic runs.
+      await pool.query("update sb_agents set status = 'offline', current_call_id = null where is_bot and status = 'available'");
       await pool.query(
         "insert into sb_flows (id, graph) values ('published', $1) on conflict (id) do nothing",
         [JSON.stringify(demoFlow)],

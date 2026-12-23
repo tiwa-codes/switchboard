@@ -1,11 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { advance, compile, demoFlow, FlowError, interpolate, isOpen, startCall, type CompiledFlow } from "../src";
+import {
+  advance,
+  compile,
+  demoFlow,
+  demoLookup,
+  FlowError,
+  interpolate,
+  isOpen,
+  resolveLookups,
+  startCall,
+  type CallInput,
+  type CallSession,
+  type CompiledFlow,
+} from "../src";
 
 function flow(): CompiledFlow {
   const r = compile(demoFlow);
   if (!r.ok) throw new Error("demo flow should compile");
   return r.flow;
 }
+
+/** Start a call and settle any lookups against the demo records, as a host would. */
+const dial = (f: CompiledFlow, now: Date, caller = "+2348031234567") =>
+  resolveLookups(f, startCall(f, { callId: "c", caller, now }), demoLookup, { now });
+const send = (f: CompiledFlow, s: CallSession, input: CallInput, now = OPEN) =>
+  resolveLookups(f, advance(f, s, input, { now }), demoLookup, { now });
 
 // Wednesday 2026-12-23 10:00 in Lagos (UTC+1) and 22:00 the same day.
 const OPEN = new Date("2026-12-23T09:00:00Z");
@@ -23,64 +42,98 @@ describe("opening hours", () => {
 });
 
 describe("interpreter", () => {
-  it("walks to the main menu during opening hours", () => {
-    const r = startCall(flow(), { callId: "c1", caller: "+2348000000001", now: OPEN });
+  it("greets a known caller by name and walks to the main menu during opening hours", async () => {
+    const r = await dial(flow(), OPEN);
     expect(r.session).toMatchObject({ nodeId: "main-menu", status: "awaiting_input", attempts: 0 });
     expect(r.trace.map((t) => [t.nodeId, t.via])).toEqual([
       ["start", "next"],
       ["welcome", "next"],
+      ["lookup-caller", undefined],
+      ["lookup-caller", "found"],
+      ["greet", "next"],
       ["hours", "open"],
       ["main-menu", undefined],
     ]);
+    expect(r.session.vars).toMatchObject({ customer_firstName: "Bisi", customer_meterNumber: "45012345678" });
+    expect(r.actions.map((a) => a.type)).toEqual(["say", "say", "gather"]);
+    expect(r.actions[1]).toEqual({ type: "say", text: "Hello Bisi, good to hear from you." });
+  });
+
+  it("skips the greeting for an unknown number", async () => {
+    const r = await dial(flow(), OPEN, "+2347000000000");
+    expect(r.trace.find((t) => t.nodeId === "lookup-caller" && t.via)).toMatchObject({ via: "not_found" });
     expect(r.actions.map((a) => a.type)).toEqual(["say", "gather"]);
   });
 
-  it("sends after hours callers to voicemail without waiting", () => {
-    const r = startCall(flow(), { callId: "c2", caller: "+234", now: CLOSED });
+  it("parks on a lookup until the host answers, and never sends it to the phone network", () => {
+    const r = startCall(flow(), { callId: "c", caller: "+2348031234567", now: OPEN });
+    expect(r.session.status).toBe("awaiting_lookup");
+    expect(r.actions.at(-1)).toEqual({ type: "lookup", source: "customers", key: "caller", value: "+2348031234567" });
+  });
+
+  it("treats a failing data source as not found instead of dropping the call", async () => {
+    const f = flow();
+    const r = await resolveLookups(f, startCall(f, { callId: "c", caller: "+234", now: OPEN }), async () => {
+      throw new Error("CRM is down");
+    }, { now: OPEN });
+    expect(r.session.nodeId).toBe("main-menu");
+  });
+
+  it("sends after hours callers to voicemail without waiting", async () => {
+    const r = await dial(flow(), CLOSED);
     expect(r.session).toMatchObject({ status: "ended", endReason: "voicemail", nodeId: "voicemail" });
     expect(r.actions.at(-1)).toMatchObject({ type: "record", maxSeconds: 60 });
   });
 
-  it("collects a meter number, reads it back digit by digit and queues the call", () => {
+  it("collects a meter number, reads back its balance digit by digit and queues the call", async () => {
     const f = flow();
-    let r = startCall(f, { callId: "c3", caller: "+234", now: OPEN });
-    r = advance(f, r.session, { type: "digits", digits: "1" }, { now: OPEN });
+    let r = await dial(f, OPEN);
+    r = await send(f, r.session, { type: "digits", digits: "1" });
     expect(r.session.nodeId).toBe("meter");
-    r = advance(f, r.session, { type: "digits", digits: "45012345678#" }, { now: OPEN });
-    expect(r.session).toMatchObject({ status: "queued", nodeId: "q-tokens", vars: { meterNumber: "45012345678" } });
+    r = await send(f, r.session, { type: "digits", digits: "45012345678#" });
+    expect(r.session).toMatchObject({ status: "queued", nodeId: "q-tokens", vars: { meterNumber: "45012345678", meter_units: "3.2" } });
     expect(r.actions[0]).toEqual({
       type: "say",
-      text: "Thanks. I have meter 4 5 0 1 2 3 4 5 6 7 8. Connecting you to the token desk.",
+      text: "Thanks. Meter 4 5 0 1 2 3 4 5 6 7 8 has 3.2 units left. Connecting you to the token desk.",
     });
     expect(r.actions[1]).toMatchObject({ type: "enqueue", queue: "tokens", priority: 1 });
   });
 
-  it("retries a bad key, then falls back after the last attempt", () => {
+  it("still queues a caller whose meter is not on file", async () => {
     const f = flow();
-    let r = startCall(f, { callId: "c4", caller: "+234", now: OPEN });
-    r = advance(f, r.session, { type: "digits", digits: "7" }, { now: OPEN });
+    let r = await dial(f, OPEN);
+    r = await send(f, r.session, { type: "digits", digits: "1" });
+    r = await send(f, r.session, { type: "digits", digits: "99999999999" });
+    expect(r.trace.some((t) => t.nodeId === "meter-unknown")).toBe(true);
+    expect(r.session).toMatchObject({ status: "queued", nodeId: "q-tokens" });
+  });
+
+  it("retries a bad key, then falls back after the last attempt", async () => {
+    const f = flow();
+    let r = await dial(f, OPEN);
+    r = await send(f, r.session, { type: "digits", digits: "7" });
     expect(r.session).toMatchObject({ nodeId: "main-menu", attempts: 1 });
     expect(r.actions.map((a) => a.type)).toEqual(["say", "gather"]);
-    r = advance(f, r.session, { type: "timeout" }, { now: OPEN });
+    r = await send(f, r.session, { type: "timeout" });
     expect(r.session.attempts).toBe(2);
-    r = advance(f, r.session, { type: "digits", digits: "8" }, { now: OPEN });
+    r = await send(f, r.session, { type: "digits", digits: "8" });
     expect(r.session).toMatchObject({ status: "queued", nodeId: "q-general", attempts: 0 });
     expect(r.trace[0]).toMatchObject({ via: "fallback" });
   });
 
-  it("rejects meter numbers of the wrong length", () => {
+  it("rejects meter numbers of the wrong length", async () => {
     const f = flow();
-    let r = startCall(f, { callId: "c5", caller: "+234", now: OPEN });
-    r = advance(f, r.session, { type: "digits", digits: "1" }, { now: OPEN });
-    r = advance(f, r.session, { type: "digits", digits: "123" }, { now: OPEN });
+    let r = await dial(f, OPEN);
+    r = await send(f, r.session, { type: "digits", digits: "1" });
+    r = await send(f, r.session, { type: "digits", digits: "123" });
     expect(r.session).toMatchObject({ nodeId: "meter", attempts: 1 });
     expect(r.session.vars.meterNumber).toBeUndefined();
   });
 
-  it("connects or overflows a queued call", () => {
+  it("connects or overflows a queued call", async () => {
     const f = flow();
-    const r = startCall(f, { callId: "c6", caller: "+234", now: OPEN });
-    const queued = advance(f, r.session, { type: "digits", digits: "0" }, { now: OPEN });
+    const r = await dial(f, OPEN);
+    const queued = await send(f, r.session, { type: "digits", digits: "0" });
 
     const answered = advance(f, queued.session, { type: "agent_answered", agent: "Ada" });
     expect(answered.session).toMatchObject({ status: "connected", agent: "Ada" });
@@ -91,17 +144,17 @@ describe("interpreter", () => {
     expect(queued.session.status).toBe("queued");
   });
 
-  it("ends on caller hangup from any waiting state and refuses further input", () => {
+  it("ends on caller hangup from any waiting state and refuses further input", async () => {
     const f = flow();
-    const r = startCall(f, { callId: "c7", caller: "+234", now: OPEN });
+    const r = await dial(f, OPEN);
     const gone = advance(f, r.session, { type: "caller_hangup" });
     expect(gone.session).toMatchObject({ status: "ended", endReason: "caller_hangup" });
     expect(() => advance(f, gone.session, { type: "digits", digits: "1" })).toThrow(FlowError);
   });
 
-  it("rejects inputs that make no sense for the current node", () => {
+  it("rejects inputs that make no sense for the current node", async () => {
     const f = flow();
-    const r = startCall(f, { callId: "c8", caller: "+234", now: OPEN });
+    const r = await dial(f, OPEN);
     expect(() => advance(f, r.session, { type: "agent_answered", agent: "Ada" })).toThrow(/menu node cannot handle/);
   });
 });

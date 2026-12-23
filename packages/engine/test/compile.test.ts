@@ -74,6 +74,17 @@ describe("compile", () => {
     expect(codes(g)).toEqual(expect.arrayContaining(["DUPLICATE_DIGIT@main-menu", "INVALID_DIGIT@main-menu"]));
   });
 
+  it("checks lookup settings", () => {
+    const g = clone(demoFlow);
+    const node = g.nodes.find((n) => n.id === "lookup-meter")!;
+    node.data = { kind: "lookup", source: "", key: "meter number", saveAs: "1x" };
+    expect(compile(g).issues.filter((i) => i.nodeId === "lookup-meter").map((i) => i.code)).toEqual([
+      "MISSING_FIELD",
+      "MISSING_FIELD",
+      "MISSING_FIELD",
+    ]);
+  });
+
   it("checks opening hours", () => {
     const g = clone(demoFlow);
     const hours = g.nodes.find((n) => n.id === "hours")!;

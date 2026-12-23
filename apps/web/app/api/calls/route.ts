@@ -1,6 +1,7 @@
 import { hub } from "@/lib/server/hub";
 import { ready } from "@/lib/server/db";
 import { handle, json } from "@/lib/server/http";
+import { screenPop } from "@/lib/crm";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,13 +25,15 @@ export const POST = (request: Request) =>
     if (known.rowCount === 0) {
       return json({ error: `There is no "${body.queue}" queue on the floor. Try tokens, outages or general.` }, 422);
     }
-    const context: Record<string, string> = { source: "builder" };
+    const vars: Record<string, string> = {};
     for (const [k, v] of Object.entries(body.context ?? {})) {
-      if (typeof v === "string" && k.length <= 40) context[k] = v.slice(0, 200);
+      if (typeof v === "string" && k.length <= 40) vars[k] = v.slice(0, 200);
     }
+    const caller = body.caller.slice(0, 20);
+    const context = { ...screenPop(caller, vars), source: "builder" };
     const call = await store.enqueue({
       queue: body.queue,
-      caller: body.caller.slice(0, 20),
+      caller,
       priority: Math.max(0, Math.min(9, Math.round(body.priority ?? 0))),
       maxWaitSeconds: Math.max(10, Math.min(600, Math.round(body.maxWaitSeconds ?? 120))),
       context,

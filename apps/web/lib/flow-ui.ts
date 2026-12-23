@@ -52,6 +52,13 @@ export const KINDS: Record<NodeKind, KindMeta> = {
       hours: { timeZone: "Africa/Lagos", days: [1, 2, 3, 4, 5], open: "08:00", close: "18:00" },
     }),
   },
+  lookup: {
+    label: "Look up",
+    hint: "Fetch a record and branch on it",
+    color: "#3ef0a6",
+    glyph: "⌕",
+    make: () => ({ kind: "lookup", source: "customers", key: "caller", saveAs: "customer" }),
+  },
   queue: {
     label: "Queue",
     hint: "Hold for the next free agent",
@@ -76,7 +83,7 @@ export const KINDS: Record<NodeKind, KindMeta> = {
   hangup: { label: "Hang up", hint: "Say goodbye and end the call", color: "#8592a8", glyph: "⏻", make: () => ({ kind: "hangup", message: "Goodbye." }) },
 };
 
-export const PALETTE: NodeKind[] = ["say", "menu", "collect", "hours", "queue", "voicemail", "transfer", "hangup"];
+export const PALETTE: NodeKind[] = ["say", "menu", "collect", "lookup", "hours", "queue", "voicemail", "transfer", "hangup"];
 
 export type RunState = "idle" | "active" | "visited";
 
@@ -158,6 +165,8 @@ export function summary(d: NodeData): string {
       return `Saves ${d.minDigits === d.maxDigits ? d.minDigits : `${d.minDigits}–${d.maxDigits}`} digits as {{${d.variable}}}`;
     case "hours":
       return `${describeDays(d.hours.days)} ${d.hours.open}–${d.hours.close} · ${d.hours.timeZone.split("/").pop()?.replace("_", " ")}`;
+    case "lookup":
+      return `${d.key} in ${d.source} → {{${d.saveAs}_…}}`;
     case "queue":
       return `${d.queue} · waits up to ${d.maxWaitSeconds}s${d.priority ? ` · priority ${d.priority}` : ""}`;
     case "voicemail":
@@ -175,5 +184,6 @@ export function portCaption(d: NodeData, port: string): string {
     return `${digit}  ${d.options.find((o) => o.digit === digit)?.label ?? ""}`;
   }
   if (port === "fallback") return d.kind === "menu" ? "no valid key" : "gave up";
+  if (port === "not_found") return "not found";
   return port;
 }

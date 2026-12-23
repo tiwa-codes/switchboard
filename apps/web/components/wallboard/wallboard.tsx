@@ -1,8 +1,11 @@
 "use client";
 
-import type { AgentView, CallView, QueueStats, WallboardSnapshot } from "@switchboard/queue";
+import type { AgentView, CallView, MonitorView, QueueStats, WallboardSnapshot } from "@switchboard/queue";
 import { useEffect, useState } from "react";
+import { Copilot } from "./copilot";
 import { Desk } from "./desk";
+import { deskAction } from "./desk-api";
+import { Activity, Callbacks } from "./panels";
 import { STATUS } from "./status";
 import { clock, useWallboard } from "./use-wallboard";
 
@@ -36,6 +39,8 @@ export function Wallboard() {
   }
 
   const totals = totalsOf(snap);
+  const you = snap.agents.find((a) => a.id === "you");
+  const myMonitor = snap.monitors.find((m) => m.supervisorId === "you");
 
   return (
     <main className="mx-auto max-w-[1600px] space-y-3 p-3" data-testid="wallboard">
@@ -66,7 +71,7 @@ export function Wallboard() {
         <div className="bezel p-3">
           <div className="mb-2 flex items-baseline justify-between">
             <p className="label">Queues · next caller on the left</p>
-            <p className="font-mono text-[10px] text-faint">priority first, then longest wait</p>
+            <p className="font-mono text-[10px] text-faint">priority first, then longest wait · offered to the longest idle agent</p>
           </div>
           <div className="space-y-2">
             {snap.queues.map((q) => (
@@ -74,20 +79,40 @@ export function Wallboard() {
             ))}
           </div>
         </div>
-        <Desk agent={snap.agents.find((a) => a.id === "you")} since={since} />
+        <Desk
+          agent={you}
+          monitor={myMonitor}
+          watchedName={snap.agents.find((a) => a.id === myMonitor?.agentId)?.name ?? null}
+          since={since}
+        />
       </section>
 
       <section className="grid gap-3 xl:grid-cols-[1fr_380px]">
         <div className="bezel p-3">
-          <p className="label mb-2">Agents</p>
+          <div className="mb-2 flex items-baseline justify-between">
+            <p className="label">Agents</p>
+            <p className="font-mono text-[10px] text-faint">L listen · W whisper · B barge, on any live call</p>
+          </div>
           <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
             {snap.agents.map((a) => (
-              <AgentTile key={a.id} agent={a} since={since} />
+              <AgentTile
+                key={a.id}
+                agent={a}
+                since={since}
+                monitor={snap.monitors.find((m) => m.agentId === a.id)}
+                canMonitor={you?.role === "supervisor" && a.id !== you.id && you.status !== "on_call" && you.status !== "ringing"}
+              />
             ))}
           </div>
         </div>
-        <Recent calls={snap.recent} />
+        <Callbacks callbacks={snap.callbacks} since={since} />
       </section>
+
+      <section className="grid gap-3 xl:grid-cols-2">
+        <Recent calls={snap.recent} />
+        <Activity audit={snap.audit} since={since} />
+      </section>
+      <Copilot />
     </main>
   );
 }
@@ -175,12 +200,32 @@ function Lane({ queue, calls, since }: { queue: QueueStats; calls: CallView[]; s
   );
 }
 
-function AgentTile({ agent, since }: { agent: AgentView; since: (iso: string) => number }) {
+function AgentTile({
+  agent,
+  since,
+  monitor,
+  canMonitor,
+}: {
+  agent: AgentView;
+  since: (iso: string) => number;
+  monitor: MonitorView | undefined;
+  canMonitor: boolean;
+}) {
   const s = STATUS[agent.status];
+  const [error, setError] = useState<string | null>(null);
+  const live = agent.status === "on_call" && agent.call;
+  const watch = async (mode: string) => setError(await deskAction("monitor", { callId: agent.call!.id, mode }));
   return (
     <div
       className={`relative overflow-hidden rounded-lg border bg-deck/70 p-2.5 transition-colors ${agent.status === "ringing" ? "animate-pulse-ring" : ""}`}
-      style={{ borderColor: agent.status === "offline" ? "var(--color-rail)" : `color-mix(in oklab, ${s.color} 45%, var(--color-rail))` }}
+      style={{
+        borderColor: monitor
+          ? "var(--color-wrap)"
+          : agent.status === "offline"
+            ? "var(--color-rail)"
+            : `color-mix(in oklab, ${s.color} 45%, var(--color-rail))`,
+        boxShadow: monitor ? "0 0 24px -8px var(--color-wrap)" : undefined,
+      }}
       data-testid={`agent-${agent.id}`}
     >
       <div className="absolute inset-y-0 left-0 w-1" style={{ background: s.color }} />
@@ -189,12 +234,39 @@ function AgentTile({ agent, since }: { agent: AgentView; since: (iso: string) =>
         {!agent.isBot && <span className="rounded bg-signal/15 px-1.5 font-mono text-[9px] uppercase tracking-wider text-signal">you</span>}
         <span className="ml-auto font-mono text-[11px] tabular-nums text-dim">{clock(since(agent.statusSince))}</span>
       </div>
-      <p className="mt-1 pl-1.5 font-mono text-[10px] uppercase tracking-wider" style={{ color: s.color }}>
-        {s.label}
-      </p>
-      <p className="mt-0.5 h-4 truncate pl-1.5 font-mono text-[10px] text-dim">
-        {agent.call ? `${agent.call.caller} · ${agent.call.queue}` : agent.queues.join(" · ")}
-      </p>
+      <div className="mt-1 flex items-center gap-2 pl-1.5">
+        <p className="font-mono text-[10px] uppercase tracking-wider" style={{ color: s.color }}>
+          {s.label}
+        </p>
+        {monitor && (
+          <span className="rounded bg-wrap/20 px-1.5 font-mono text-[9px] uppercase tracking-wider text-wrap">
+            {monitor.supervisorName} · {monitor.mode}
+          </span>
+        )}
+      </div>
+      <div className="mt-0.5 flex h-5 items-center gap-1 pl-1.5">
+        <p className="min-w-0 flex-1 truncate font-mono text-[10px] text-dim">
+          {agent.call ? `${agent.call.caller} · ${agent.call.queue}` : agent.queues.join(" · ")}
+        </p>
+        {live && canMonitor && (
+          <div className="flex gap-0.5">
+            {(["listen", "whisper", "barge"] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => watch(m)}
+                title={m}
+                aria-label={`${m} on ${agent.name}'s call`}
+                className={`grid size-5 place-items-center rounded font-mono text-[9px] uppercase transition ${
+                  monitor?.mode === m ? "bg-wrap text-void" : "bg-panel text-dim hover:bg-wrap/30 hover:text-ink"
+                }`}
+              >
+                {m[0]}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {error && <p className="mt-1 pl-1.5 font-mono text-[9.5px] text-alert">{error}</p>}
     </div>
   );
 }
@@ -247,7 +319,7 @@ function Traffic() {
   };
   return (
     <div className="ml-auto flex items-center gap-2">
-      <span className="label">Simulated callers</span>
+      <span className="label">Simulated floor</span>
       <div className="flex rounded-md border border-rail bg-deck p-0.5" role="radiogroup" aria-label="Simulated traffic">
         {LEVELS.map((l) => (
           <button

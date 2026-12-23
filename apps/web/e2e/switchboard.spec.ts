@@ -10,7 +10,7 @@ test("landing page leads to a compiled demo flow", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1 })).toContainText("wired in the open");
   await page.getByRole("link", { name: "Open the IVR builder" }).click();
-  await expect(page.getByTestId("compile-status")).toHaveText(/Compiled · 12 nodes/);
+  await expect(page.getByTestId("compile-status")).toHaveText(/Compiled · 16 nodes/);
 });
 
 test("the compiler blocks a test call until every output is wired", async ({ page }) => {
@@ -41,11 +41,13 @@ test("a simulated caller goes through the IVR and lands on your desk", async ({ 
   await expect(page.getByTestId("phone-status")).toHaveText("Enter digits, then #");
   for (const d of "45012345678") await page.keyboard.press(d);
   await page.keyboard.press("#");
-  await expect(page.getByTestId("transcript")).toContainText("I have meter 4 5 0 1 2 3 4 5 6 7 8");
+  await expect(page.getByTestId("transcript")).toContainText("Hello Bisi");
+  await expect(page.getByTestId("transcript")).toContainText("Meter 4 5 0 1 2 3 4 5 6 7 8 has 3.2 units left");
 
   // The queue engine offers the call to the human desk first.
   await expect(wallboard.getByTestId("desk-caller")).toHaveText("+2348031234567");
-  await expect(wallboard.getByTestId("desk")).toContainText("45012345678");
+  await expect(wallboard.getByTestId("screen-pop")).toContainText("Verified");
+  await expect(wallboard.getByTestId("screen-pop")).toContainText("Bisi Adeyemi");
   await wallboard.getByTestId("answer").click();
   await expect(page.getByTestId("transcript")).toContainText("Connected to You");
 
@@ -59,4 +61,26 @@ test("after hours callers go straight to voicemail", async ({ page }) => {
   await page.getByRole("radio", { name: "Sun 23:00" }).click();
   await page.getByTestId("dial").click();
   await expect(page.getByTestId("transcript")).toContainText("Call ended in voicemail.");
+});
+
+test("the copilot answers from live data and only changes things after Confirm", async ({ page }) => {
+  await page.goto("/wallboard");
+  await page.getByTestId("copilot-toggle").click();
+  await page.getByTestId("copilot-input").fill("How's the floor?");
+  await page.getByTestId("copilot-input").press("Enter");
+  await expect(page.getByTestId("copilot-log")).toContainText("waiting");
+
+  await page.getByTestId("copilot-input").fill("Set traffic to steady");
+  await page.getByTestId("copilot-input").press("Enter");
+  await expect(page.getByTestId("proposal")).toContainText("Set simulated traffic to steady");
+  await page.getByTestId("confirm").click();
+  await expect(page.getByTestId("proposal")).toContainText("Done");
+  await expect(page.getByTestId("activity")).toContainText("traffic.set");
+
+  // As an agent, the same request is refused by the server.
+  await page.getByRole("radio", { name: "agent" }).click();
+  await page.getByTestId("copilot-input").fill("Set traffic to surge");
+  await page.getByTestId("copilot-input").press("Enter");
+  await expect(page.getByTestId("copilot-log")).toContainText(/supervisor/i);
+  await expect(page.getByTestId("proposal")).toHaveCount(0);
 });

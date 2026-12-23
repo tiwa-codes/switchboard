@@ -13,6 +13,7 @@
     "mock-call": "tsx scripts/mock-call.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@fontsource-variable/space-grotesk": "^5.3.1",
     "@fontsource/jetbrains-mono": "^5.3.1",
     "@switchboard/engine": "workspace:*",

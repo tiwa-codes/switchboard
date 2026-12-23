@@ -1,6 +1,6 @@
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { QueueStore, snapshot, TransitionError } from "../src";
+import { audioRouting, MAX_CALLBACK_ATTEMPTS, QueueStore, snapshot, TransitionError } from "../src";
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -15,7 +15,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await pool.query("truncate sb_calls, sb_agents, sb_queues restart identity cascade");
+  await pool.query("truncate sb_audit, sb_calls, sb_agents, sb_queues restart identity cascade");
   await store.upsertQueue({ id: "general", label: "General", slaSeconds: 20 });
   await store.upsertQueue({ id: "vip", label: "VIP", slaSeconds: 10 });
 });
@@ -204,5 +204,150 @@ describe("events and wallboard", () => {
         call: expect.objectContaining({ caller: "+1", context: { meterNumber: "45012345678" } }),
       }),
     ]);
+  });
+});
+
+describe("longest idle dispatch", () => {
+  it("offers the call to whoever has been free longest", async () => {
+    await agent("ada");
+    await agent("tunde");
+    await agent("kemi");
+    await pool.query(`update sb_agents set status_since = now() - (interval '1 minute' * case id when 'tunde' then 9 when 'ada' then 3 else 1 end)`);
+    const call = await store.enqueue({ queue: "general", caller: "+1" });
+    expect(await store.dispatch()).toEqual([{ callId: call.id, agentId: "tunde" }]);
+  });
+
+  it("walks the whole line, matching each caller to an agent who serves their queue", async () => {
+    const vip = await store.enqueue({ queue: "vip", caller: "+1", priority: 5 });
+    const gen = await store.enqueue({ queue: "general", caller: "+2" });
+    await agent("ada", ["general"]); // cannot take the VIP caller at the head of the line
+    expect(await store.dispatch()).toEqual([{ callId: gen.id, agentId: "ada" }]);
+    expect(await store.getCall(vip.id)).toMatchObject({ status: "waiting" });
+  });
+
+  it("never double books when several dispatchers race", async () => {
+    await pool.query(`insert into sb_calls (queue, caller) select 'general', '+234' || g from generate_series(1, 120) g`);
+    for (let i = 0; i < 40; i++) await agent(`a${i}`);
+    const results = (await Promise.all(Array.from({ length: 8 }, () => store.dispatch(40)))).flat();
+    const calls = new Set(results.map((r) => r.callId));
+    const agents = new Set(results.map((r) => r.agentId));
+    expect(calls.size).toBe(results.length);
+    expect(agents.size).toBe(results.length);
+    expect(results.length).toBe(40);
+  });
+});
+
+describe("missed call recovery", () => {
+  async function lose(caller: string, how: "abandon" | "overflow", waitedSeconds: number) {
+    const call = await store.enqueue({ queue: "general", caller, maxWaitSeconds: 30 });
+    await pool.query("update sb_calls set enqueued_at = now() - make_interval(secs => $2) where id = $1", [call.id, waitedSeconds]);
+    if (how === "abandon") await store.abandon(call.id);
+    else await store.sweepOverflow();
+    return call;
+  }
+
+  it("creates one callback per lost caller and skips quick misdials", async () => {
+    await lose("+111", "abandon", 12);
+    await lose("+111", "abandon", 20); // same caller again: still one callback
+    await lose("+222", "overflow", 40);
+    await lose("+333", "abandon", 2); // hung up after two seconds
+    const { rows } = await pool.query("select caller, reason from sb_callbacks order by caller");
+    expect(rows).toEqual([
+      { caller: "+111", reason: "abandoned" },
+      { caller: "+222", reason: "overflowed" },
+    ]);
+  });
+
+  it("hands callbacks out oldest first, one per agent, and retries unanswered ones", async () => {
+    await lose("+111", "abandon", 12);
+    await store.requestCallback({ caller: "+444", queue: "general", reason: "voicemail" });
+    await agent("ada");
+    const first = await store.claimCallback("ada");
+    expect(first).toMatchObject({ caller: "+111", status: "claimed" });
+    await expect(store.claimCallback("ada")).rejects.toThrow(/already has a callback/);
+
+    const retry = await store.resolveCallback("ada", first!.id, "no_answer");
+    expect(retry).toMatchObject({ status: "pending", attempts: 1 });
+    // Not due yet, so the next claim gets the voicemail caller instead.
+    expect(await store.claimCallback("ada")).toMatchObject({ caller: "+444" });
+  });
+
+  it("drops a callback after the last failed attempt", async () => {
+    await store.requestCallback({ caller: "+555", queue: "general", reason: "voicemail" });
+    await agent("ada");
+    let cb = null;
+    for (let i = 0; i < MAX_CALLBACK_ATTEMPTS; i++) {
+      await pool.query("update sb_callbacks set not_before = now()");
+      const claimed = await store.claimCallback("ada");
+      cb = await store.resolveCallback("ada", claimed!.id, "no_answer");
+    }
+    expect(cb).toMatchObject({ status: "dropped", attempts: MAX_CALLBACK_ATTEMPTS });
+    // Dropped no longer blocks a new request from the same number.
+    expect(await store.requestCallback({ caller: "+555", queue: "general", reason: "voicemail" })).not.toBeNull();
+  });
+});
+
+describe("supervisor monitoring", () => {
+  async function liveCall() {
+    const call = await store.enqueue({ queue: "general", caller: "+2348000000001" });
+    await agent("ada");
+    await store.claimNext("ada");
+    await store.answer("ada", call.id);
+    await store.upsertAgent({ id: "sup", name: "Sade", queues: ["general"], role: "supervisor" });
+    return call;
+  }
+
+  it("routes audio correctly for each mode", () => {
+    expect(audioRouting("listen")).toEqual({ supervisorHearsCall: true, agentHearsSupervisor: false, callerHearsSupervisor: false });
+    expect(audioRouting("whisper")).toEqual({ supervisorHearsCall: true, agentHearsSupervisor: true, callerHearsSupervisor: false });
+    expect(audioRouting("barge")).toEqual({ supervisorHearsCall: true, agentHearsSupervisor: true, callerHearsSupervisor: true });
+  });
+
+  it("lets a supervisor listen, whisper, then barge, and logs each step", async () => {
+    const call = await liveCall();
+    const m1 = await store.monitor("sup", call.id, "listen");
+    const m2 = await store.monitor("sup", call.id, "whisper");
+    await store.monitor("sup", call.id, "barge");
+    expect(m2.id).toBe(m1.id); // a mode change, not a second monitor
+    const { rows } = await pool.query("select actor, action from sb_audit order by id");
+    expect(rows).toEqual([
+      { actor: "Sade", action: "monitor.listen" },
+      { actor: "Sade", action: "monitor.whisper" },
+      { actor: "Sade", action: "monitor.barge" },
+    ]);
+  });
+
+  it("refuses agents, unconnected calls, own calls and a second supervisor", async () => {
+    const call = await liveCall();
+    await expect(store.monitor("ada", call.id, "listen")).rejects.toThrow(/not a supervisor/);
+    const waiting = await store.enqueue({ queue: "general", caller: "+2" });
+    await expect(store.monitor("sup", waiting.id, "listen")).rejects.toThrow(/connected/);
+    await store.upsertAgent({ id: "sup2", name: "Femi", queues: ["general"], role: "supervisor" });
+    await store.monitor("sup", call.id, "listen");
+    await expect(store.monitor("sup2", call.id, "listen")).rejects.toThrow(/Another supervisor/);
+  });
+
+  it("keeps a monitoring supervisor out of the queue and ends monitoring when the call ends", async () => {
+    const call = await liveCall();
+    await store.setAvailability("sup", true);
+    await store.monitor("sup", call.id, "listen");
+    await store.enqueue({ queue: "general", caller: "+3" });
+    expect(await store.dispatch()).toEqual([]);
+    expect(await store.claimNext("sup")).toBeNull();
+
+    await store.complete("ada", call.id);
+    expect(await store.activeMonitor("sup")).toBeNull();
+    expect(await store.dispatch()).toEqual([expect.objectContaining({ agentId: "sup" })]);
+  });
+});
+
+describe("queue reassignment", () => {
+  it("moves an agent between queues and records who asked", async () => {
+    await agent("ada", ["general"]);
+    await store.setQueues("ada", ["vip", "general", "vip"], { actor: "Sade", via: "copilot" });
+    expect((await store.getAgent("ada"))!.queues).toEqual(["vip", "general"]);
+    await expect(store.setQueues("ada", ["nope"], { actor: "Sade" })).rejects.toThrow(/Unknown queue: nope/);
+    const { rows } = await pool.query("select actor, via, action, subject from sb_audit");
+    expect(rows).toEqual([{ actor: "Sade", via: "copilot", action: "agent.queues", subject: "ADA" }]);
   });
 });

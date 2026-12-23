@@ -47,6 +47,15 @@ export type NodeData =
     }
   | { kind: "hours"; hours: OpeningHours }
   | {
+      kind: "lookup";
+      /** Named data source the host knows how to query, for example "customers". */
+      source: string;
+      /** Variable whose value is looked up, for example "caller" or "meterNumber". */
+      key: string;
+      /** Prefix for the fields that come back: "customer" gives {{customer_name}}. */
+      saveAs: string;
+    }
+  | {
       kind: "queue";
       queue: string;
       holdMessage: string;
@@ -94,6 +103,8 @@ export function portsFor(data: NodeData): string[] {
       return [...data.options.map((o) => `digit:${o.digit}`), "fallback"];
     case "hours":
       return ["open", "closed"];
+    case "lookup":
+      return ["found", "not_found"];
     case "queue":
       return ["overflow"];
     case "voicemail":

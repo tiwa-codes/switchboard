@@ -17,5 +17,9 @@ export default defineConfig({
     url: `http://localhost:${port}/api/wallboard`,
     timeout: 240_000,
     reuseExistingServer: !process.env.CI,
+    // The offline planner keeps copilot answers deterministic in tests.
+    env: Object.fromEntries(
+      Object.entries({ ...process.env, COPILOT_ENGINE: "offline" }).filter((e): e is [string, string] => typeof e[1] === "string"),
+    ),
   },
 });

@@ -2,6 +2,8 @@
 
 import {
   advance,
+  demoLookup,
+  resolveLookups,
   startCall,
   type Action,
   type CallInput,
@@ -72,9 +74,22 @@ export function useSimulator({ flow, onHop, onReset }: Options) {
         await new Promise((r) => setTimeout(r, HOP_MS));
       }
       if (gen !== generation.current) return;
+      for (const hop of result.trace) {
+        if (hop.via === "found" || hop.via === "not_found") say("system", hop.note);
+      }
       for (const action of result.actions) narrate(action);
       setSession(result.session);
       setBusy(false);
+      if (result.session.endReason === "voicemail") {
+        // On a real line the recording would land here; the demo asks for a callback instead.
+        void fetch("/api/callbacks", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ caller: result.session.caller }),
+        })
+          .then((r) => r.ok && say("system", "Added to the callback list on the wallboard."))
+          .catch(() => {});
+      }
       if (result.session.status === "queued") await joinLiveQueue(result, gen);
       if (result.session.status === "ended" || result.session.status === "connected") {
         say("system", endLine(result.session));
@@ -150,8 +165,8 @@ export function useSimulator({ flow, onHop, onReset }: Options) {
     if (!flow) return;
     reset();
     say("system", `Calling ${flow.name}…`);
-    const result = startCall(flow, { callId: newCallId(), caller: "+2348031234567", now: now() });
-    void play(result);
+    const at = now();
+    void resolveLookups(flow, startCall(flow, { callId: newCallId(), caller: "+2348031234567", now: at }), demoLookup, { now: at }).then(play);
   }, [flow, now, play]);
 
   const input = useCallback(
@@ -167,10 +182,12 @@ export function useSimulator({ flow, onHop, onReset }: Options) {
         stopRing.current();
         if (liveId.current && s.status === "queued") void fetch(`/api/calls/${liveId.current}`, { method: "DELETE" });
       }
+      const at = now();
+      const fail = (err: unknown) => say("system", err instanceof Error ? err.message : String(err));
       try {
-        void play(advance(f, s, value, { now: now() }));
+        resolveLookups(f, advance(f, s, value, { now: at }), demoLookup, { now: at }).then(play).catch(fail);
       } catch (err) {
-        say("system", err instanceof Error ? err.message : String(err));
+        fail(err);
       }
     },
     [busy, now, play, say],

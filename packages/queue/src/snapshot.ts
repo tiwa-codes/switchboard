@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { AgentStatus, CallStatus } from "./store";
+import type { AgentRole, AgentStatus, CallStatus, MonitorMode } from "./store";
 
 export interface QueueStats {
   id: string;
@@ -23,6 +23,7 @@ export interface AgentView {
   statusSince: string;
   queues: string[];
   isBot: boolean;
+  role: AgentRole;
   call: { id: string; caller: string; queue: string; context: Record<string, string> } | null;
 }
 
@@ -37,6 +38,36 @@ export interface CallView {
   waitSeconds: number;
 }
 
+export interface MonitorView {
+  callId: string;
+  supervisorId: string;
+  supervisorName: string;
+  agentId: string | null;
+  mode: MonitorMode;
+  startedAt: string;
+}
+
+export interface CallbackView {
+  id: string;
+  caller: string;
+  queue: string;
+  reason: string;
+  status: string;
+  attempts: number;
+  claimedBy: string | null;
+  createdAt: string;
+  due: boolean;
+}
+
+export interface AuditView {
+  id: number;
+  at: string;
+  actor: string;
+  via: string;
+  action: string;
+  subject: string | null;
+}
+
 export interface WallboardSnapshot {
   at: string;
   queues: QueueStats[];
@@ -44,11 +75,15 @@ export interface WallboardSnapshot {
   /** Waiting and offered calls, in the order agents will get them. */
   waiting: CallView[];
   recent: CallView[];
+  monitors: MonitorView[];
+  /** Open callbacks, oldest first. */
+  callbacks: CallbackView[];
+  audit: AuditView[];
 }
 
 /** One round trip worth of wallboard data. "Today" means today in the database's time zone. */
 export async function snapshot(pool: Pool): Promise<WallboardSnapshot> {
-  const [queues, agents, waiting, recent, now] = await Promise.all([
+  const [queues, agents, waiting, recent, now, monitors, callbacks, audit] = await Promise.all([
     pool.query(`
       select q.id, q.label, q.sla_seconds,
         count(*) filter (where c.status = 'waiting')::int as waiting,
@@ -82,6 +117,14 @@ export async function snapshot(pool: Pool): Promise<WallboardSnapshot> {
        order by coalesce(c.ended_at, c.answered_at) desc nulls last
        limit 12`),
     pool.query("select now() as now"),
+    pool.query(`
+      select m.*, s.name as supervisor_name, c.agent_id
+        from sb_monitors m join sb_agents s on s.id = m.supervisor_id join sb_calls c on c.id = m.call_id
+       where m.ended_at is null`),
+    pool.query(`
+      select *, not_before <= now() as due from sb_callbacks
+       where status in ('pending', 'claimed') order by created_at, id limit 30`),
+    pool.query("select id, at, actor, via, action, subject from sb_audit order by at desc, id desc limit 12"),
   ]);
 
   const callView = (r: Record<string, any>): CallView => ({
@@ -97,6 +140,33 @@ export async function snapshot(pool: Pool): Promise<WallboardSnapshot> {
 
   return {
     at: new Date(now.rows[0].now).toISOString(),
+    monitors: monitors.rows.map((r) => ({
+      callId: r.call_id,
+      supervisorId: r.supervisor_id,
+      supervisorName: r.supervisor_name,
+      agentId: r.agent_id,
+      mode: r.mode,
+      startedAt: new Date(r.started_at).toISOString(),
+    })),
+    callbacks: callbacks.rows.map((r) => ({
+      id: r.id,
+      caller: r.caller,
+      queue: r.queue,
+      reason: r.reason,
+      status: r.status,
+      attempts: r.attempts,
+      claimedBy: r.claimed_by,
+      createdAt: new Date(r.created_at).toISOString(),
+      due: r.due,
+    })),
+    audit: audit.rows.map((r) => ({
+      id: Number(r.id),
+      at: new Date(r.at).toISOString(),
+      actor: r.actor,
+      via: r.via,
+      action: r.action,
+      subject: r.subject,
+    })),
     queues: queues.rows.map((r) => {
       const resolved = r.answered_today + r.abandoned_today + r.overflowed_today;
       return {
@@ -120,6 +190,7 @@ export async function snapshot(pool: Pool): Promise<WallboardSnapshot> {
       statusSince: new Date(r.status_since).toISOString(),
       queues: r.queues,
       isBot: r.is_bot,
+      role: r.role,
       call: r.current_call_id
         ? { id: r.current_call_id, caller: r.caller, queue: r.call_queue, context: r.call_context ?? {} }
         : null,
