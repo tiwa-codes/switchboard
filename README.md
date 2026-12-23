@@ -45,6 +45,8 @@ pnpm dev                           # http://localhost:3000
 
 The app migrates and seeds the database on first request. Point it elsewhere with `DATABASE_URL`.
 
+If port 5432 is already taken, run `DB_PORT=5434 pnpm db:up` and use port 5434 in `DATABASE_URL`. The tests truncate tables, so never point them at a database you care about.
+
 ### The copilot on Claude
 
 With no credentials the copilot uses its offline planner. To run it on Claude, sign in once and start the app with `COPILOT_ENGINE=claude`, or set an API key, which switches it on by itself:
