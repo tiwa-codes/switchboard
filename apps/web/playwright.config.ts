@@ -13,7 +13,7 @@ export default defineConfig({
   use: { baseURL: `http://localhost:${port}`, trace: "retain-on-failure", viewport: { width: 1600, height: 1000 } },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"], viewport: { width: 1600, height: 1000 } } }],
   webServer: {
-    command: `pnpm build && pnpm exec next start -p ${port}`,
+    command: `pnpm exec tsx e2e/reset-db.ts && pnpm build && pnpm exec next start -p ${port}`,
     url: `http://localhost:${port}/api/wallboard`,
     timeout: 240_000,
     reuseExistingServer: !process.env.CI,
