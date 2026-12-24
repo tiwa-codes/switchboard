@@ -2,6 +2,12 @@
 
 An open-source call centre kit, small enough to read in an afternoon and complete enough to run a floor.
 
+![IVR builder during a test call](docs/screenshots/builder.png)
+*A test call lighting up its path through the IVR flow.*
+
+![Live wallboard with the floor copilot open](docs/screenshots/wallboard.png)
+*The live wallboard, with the copilot waiting for Confirm before it changes anything.*
+
 - **IVR builder.** Drag menus, digit capture, opening hours, queues, voicemail and transfers onto a canvas. A compiler checks the graph before any caller can fall off it.
 - **Phone simulator.** Dial in from the browser with real DTMF keypad tones (and optional speech), and watch the call light up each node it passes through.
 - **Queue engine.** Postgres decides which agent gets which caller, using `FOR UPDATE SKIP LOCKED`, and offers each call to the agent who has been free longest. Tests race 30 agents for 300 calls and 8 dispatchers for 120, and prove no call is ever handed out twice.
