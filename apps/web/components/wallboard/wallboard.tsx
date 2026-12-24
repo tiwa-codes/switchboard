@@ -43,7 +43,8 @@ export function Wallboard() {
   const myMonitor = snap.monitors.find((m) => m.supervisorId === "you");
 
   return (
-    <main className="mx-auto max-w-[1600px] space-y-3 p-3" data-testid="wallboard">
+    <div className="flex items-start">
+    <main className="@container mx-auto min-w-0 max-w-[1600px] flex-1 space-y-3 p-3" data-testid="wallboard">
       <div className="flex items-center gap-3 px-1">
         <h1 className="text-2xl font-semibold tracking-tight">Live floor</h1>
         <span className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-widest" style={{ color: conn === "live" ? "var(--color-live)" : "var(--color-alert)" }}>
@@ -53,7 +54,7 @@ export function Wallboard() {
         <Traffic />
       </div>
 
-      <section className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <section className="grid grid-cols-2 gap-3 @2xl:grid-cols-3 @5xl:grid-cols-6">
         <Kpi label="Waiting now" value={String(totals.waiting)} tone={totals.waiting > 6 ? "alert" : totals.waiting > 2 ? "signal" : "live"} testId="kpi-waiting" />
         <Kpi label="Longest wait" value={clock(totals.longest)} tone={totals.longest > 60 ? "alert" : totals.longest > 20 ? "signal" : "live"} />
         <Kpi
@@ -67,7 +68,7 @@ export function Wallboard() {
         <Kpi label="Lost today" value={String(totals.lost)} tone={totals.lost ? "alert" : "dim"} sub="hung up or overflowed" />
       </section>
 
-      <section className="grid gap-3 xl:grid-cols-[1fr_380px]">
+      <section className="grid gap-3 @5xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="bezel p-3">
           <div className="mb-2 flex items-baseline justify-between">
             <p className="label">Queues · next caller on the left</p>
@@ -87,13 +88,13 @@ export function Wallboard() {
         />
       </section>
 
-      <section className="grid gap-3 xl:grid-cols-[1fr_380px]">
+      <section className="grid gap-3 @5xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="bezel p-3">
           <div className="mb-2 flex items-baseline justify-between">
             <p className="label">Agents</p>
             <p className="font-mono text-[10px] text-faint">L listen · W whisper · B barge, on any live call</p>
           </div>
-          <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
+          <div className="grid grid-cols-2 gap-2 @2xl:grid-cols-3">
             {snap.agents.map((a) => (
               <AgentTile
                 key={a.id}
@@ -108,12 +109,13 @@ export function Wallboard() {
         <Callbacks callbacks={snap.callbacks} since={since} />
       </section>
 
-      <section className="grid gap-3 xl:grid-cols-2">
+      <section className="grid gap-3 @5xl:grid-cols-2">
         <Recent calls={snap.recent} />
         <Activity audit={snap.audit} since={since} />
       </section>
-      <Copilot />
     </main>
+    <Copilot />
+    </div>
   );
 }
 

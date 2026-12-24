@@ -31,7 +31,7 @@ const newId = () =>
   typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `c-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 /**
- * A chat drawer over the wallboard. Reads happen straight away; every change
+ * A chat column beside the wallboard (an overlay on narrow screens). Reads happen straight away; every change
  * comes back as a card that runs only when you press Confirm.
  */
 export function Copilot() {
@@ -112,10 +112,11 @@ export function Copilot() {
 
   return (
     <>
+      {!open && (
       <button
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setOpen(true)}
         className="group fixed bottom-5 right-5 z-40 flex items-center gap-3 rounded-full border border-signal/60 bg-void/90 py-2 pl-2 pr-4 shadow-[0_0_40px_-8px_rgb(255_178_36_/_0.6)] backdrop-blur transition hover:border-signal"
-        aria-expanded={open}
+        aria-expanded={false}
         data-testid="copilot-toggle"
       >
         <span className="relative grid size-8 place-items-center rounded-full bg-signal text-void">
@@ -124,14 +125,14 @@ export function Copilot() {
             <path d="M8 1v3M8 12v3M1 8h3M12 8h3M3 3l2 2M11 11l2 2M13 3l-2 2M5 11l-2 2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
           </svg>
         </span>
-        <span className="font-mono text-xs uppercase tracking-widest text-signal">{open ? "Close copilot" : "Ask the floor"}</span>
+        <span className="font-mono text-xs uppercase tracking-widest text-signal">Ask the floor</span>
       </button>
+      )}
 
       <aside
-        className={`fixed bottom-0 right-0 top-12 z-30 flex w-[420px] max-w-full flex-col border-l border-rail bg-deck/95 backdrop-blur-md transition-transform duration-300 ${
-          open ? "translate-x-0" : "translate-x-full"
+        className={`fixed bottom-0 right-0 top-12 z-30 w-[420px] max-w-full flex-col border-l border-rail bg-deck/95 backdrop-blur-md lg:sticky lg:h-[calc(100dvh-3rem)] lg:shrink-0 ${
+          open ? "animate-rise flex" : "hidden"
         }`}
-        aria-hidden={!open}
         data-testid="copilot"
       >
         <div className="border-b border-rail p-3">
@@ -153,6 +154,15 @@ export function Copilot() {
                 </button>
               ))}
             </div>
+            <button
+              onClick={() => setOpen(false)}
+              className="grid size-6 place-items-center rounded-md border border-rail font-mono text-sm text-dim transition hover:border-signal hover:text-signal"
+              aria-label="Close copilot"
+              title="Close copilot"
+              data-testid="copilot-close"
+            >
+              ×
+            </button>
           </div>
           <p className="mt-1.5 text-[11.5px] leading-snug text-dim">
             Ask about the floor in plain English. Changes come back as cards and only happen when you confirm. Acting as an agent hides the
