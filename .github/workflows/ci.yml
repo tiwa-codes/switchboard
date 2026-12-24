@@ -37,3 +37,24 @@ jobs:
         with:
           name: playwright-report
           path: apps/web/playwright-report
+
+  # Builds the public demo image and checks it boots in 512 MB, the size of a free Render instance.
+  demo-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f Dockerfile.demo -t switchboard-demo .
+      - name: Smoke test the demo container
+        run: |
+          docker run -d --name demo -p 3000:3000 --memory 512m switchboard-demo
+          for i in $(seq 1 60); do curl -fs localhost:3000/api/health && break; sleep 2; done
+          curl -fs localhost:3000/api/health | grep -q '"demo":true'
+          curl -fs localhost:3000/api/desk | grep -q '"guest-1"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'content-type: application/json' -d '{}' localhost:3000/api/flows/published)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:3000/api/voice/at)" = 404
+          curl -fs localhost:3000/wallboard | grep -q 'Live demo'
+          sleep 20
+          docker stats --no-stream demo
+          test "$(docker inspect -f '{{.State.Running}}' demo)" = true
+      - if: always()
+        run: docker logs demo || true

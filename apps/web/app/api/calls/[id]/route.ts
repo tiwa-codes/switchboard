@@ -1,5 +1,6 @@
 import { ready } from "@/lib/server/db";
 import { handle, json } from "@/lib/server/http";
+import { limitWrites } from "@/lib/server/demo";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,8 +25,10 @@ export const GET = (_: Request, { params }: { params: Promise<{ id: string }> })
   });
 
 /** Caller hung up. */
-export const DELETE = (_: Request, { params }: { params: Promise<{ id: string }> }) =>
+export const DELETE = (request: Request, { params }: { params: Promise<{ id: string }> }) =>
   handle(async () => {
+    const limited = limitWrites(request);
+    if (limited) return limited;
     const { id } = await params;
     if (!UUID.test(id)) return json({ error: "Not found" }, 404);
     const { store } = await ready();

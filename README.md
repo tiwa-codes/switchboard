@@ -39,6 +39,26 @@ open http://localhost:3000
 
 Prefer a terminal? `pnpm mock-call -- --url http://localhost:3000 --clock open` plays Africa's Talking against the webhook, and you answer the prompts by typing keys.
 
+## Live demo
+
+`DEMO_MODE=1` turns Switchboard into a public demo that strangers can try without breaking it for the next person or running up a bill:
+
+- **A desk each.** Every visitor leases one of eight guest desks on the shared floor, held by an HttpOnly cookie with a random token. A desk nobody has touched for 15 minutes is wound down (its call goes back in the queue, monitoring stops, a claimed callback is marked as no answer) and handed to the next visitor. Empty desks stay off the wallboard.
+- **No outside calls.** The copilot always uses the offline planner, even if an API key is set, and the Africa's Talking webhook is off.
+- **No shared edits.** Publishing a flow is off. The builder keeps your flow in your browser and the phone simulator runs it from there.
+- **Limits.** Writes are rate limited per visitor (40 a minute), and the floor holds at most 120 waiting callers and 60 open callbacks.
+- **Resets itself.** With nobody watching, the simulated floor pauses after 2 minutes and resets after 10: calls, callbacks and the audit log are cleared, staff go back to their own queues and the sample flow goes back on the line.
+
+`Dockerfile.demo` runs the app and its own Postgres in one container, sized for a 512 MB instance. The data lives in the container, so it starts fresh every time the host restarts it. `GET /api/health` answers once the database is ready.
+
+### Host it on Render for free
+
+1. Sign in at [render.com](https://render.com) with GitHub and let Render see this repository.
+2. In the dashboard choose **New**, then **Blueprint**, and pick the repository. `render.yaml` sets up a free web service from `Dockerfile.demo`.
+3. Open the `onrender.com` address it gives you.
+
+A free Render service sleeps after 15 minutes without visitors and takes about a minute to wake on the next visit, so the first page load can be slow.
+
 ## Run it for development
 
 Requirements: Node 20+, pnpm 10, and Postgres 16 (Docker is the easy way).
@@ -80,7 +100,7 @@ pnpm e2e                           # builds the app and drives it in Chromium
 | --- | --- |
 | `packages/engine` (29) | Graph checks (missing start, unwired outputs, duplicate keys, bad hours, bad lookups, silent loops via Tarjan's algorithm), the interpreter (menus, retries, fallbacks, digit capture, lookups and failing data sources, queue outcomes, hang ups), opening hours across time zones, Africa's Talking XML in and out |
 | `packages/queue` (22) | Priority then first-in-first-out ordering, longest-idle dispatch, 30 agents racing for 300 calls, 8 dispatchers racing, decline keeps the caller's place, wrong-state transitions refused, callbacks (dedupe, misdial filter, retries, drop), listen/whisper/barge rules and audio routing, monitoring supervisors kept out of the queue, audit entries, wallboard numbers |
-| `apps/web` (26) | The webhook end to end against Postgres (greeting, balance, verified vs phone-only screen pop, voicemail callbacks, timeouts, hang ups, calls keeping their flow after a new publish), the simulated floor, the copilot (role filtering, confirm runs once and only for its own conversation, refused tools, the Claude loop against a scripted client, falling back offline) |
+| `apps/web` (42) | The webhook end to end against Postgres (greeting, balance, verified vs phone-only screen pop, voicemail callbacks, timeouts, hang ups, calls keeping their flow after a new publish), the simulated floor, the copilot (role filtering, confirm runs once and only for its own conversation, refused tools, the Claude loop against a scripted client, falling back offline), demo mode (a desk per visitor, expiring leases, publishing and the webhook switched off, caps and rate limits, the copilot staying offline, idle wind-down and reset) |
 | `apps/web/e2e` (5) | The builder, the compiler blocking a broken flow, a caller going from the simulator onto your desk with a verified screen pop, after-hours voicemail, the copilot proposing and confirming a change and refusing it to an agent |
 
 The concurrency test is worth reading: remove `for update skip locked` from `claimNext` and it fails, because two agents get offered the same caller.

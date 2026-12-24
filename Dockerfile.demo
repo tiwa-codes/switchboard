@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+#
+# The public demo: the app and its own Postgres in one container, so it runs
+# on a single free instance with no database to sign up for. The data lives in
+# the container and is gone whenever the host restarts it, which is exactly
+# what a demo wants. See "Live demo" in the README.
+
+FROM node:22-alpine AS build
+WORKDIR /repo
+RUN corepack enable
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json tsconfig.base.json ./
+COPY packages/engine/package.json packages/engine/
+COPY packages/queue/package.json packages/queue/
+COPY apps/web/package.json apps/web/
+RUN pnpm install --frozen-lockfile
+COPY . .
+# Demo mode is read at build time too: the banner and builder pages are prerendered.
+ENV NEXT_TELEMETRY_DISABLED=1 BUILD_STANDALONE=1 DEMO_MODE=1 \
+    NEXT_PUBLIC_REPO_URL=https://github.com/tiwa-codes/switchboard
+RUN pnpm --filter @switchboard/web build
+
+FROM node:22-alpine
+RUN apk add --no-cache postgresql16 su-exec
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000 \
+    DEMO_MODE=1 PG_POOL_MAX=8 \
+    DATABASE_URL=postgres://postgres@127.0.0.1:5432/switchboard \
+    NEXT_PUBLIC_REPO_URL=https://github.com/tiwa-codes/switchboard \
+    NODE_OPTIONS=--max-old-space-size=256
+COPY --from=build /repo/apps/web/.next/standalone ./
+COPY --from=build /repo/apps/web/.next/static ./apps/web/.next/static
+COPY deploy/demo-entrypoint.sh /usr/local/bin/demo-entrypoint
+RUN chmod +x /usr/local/bin/demo-entrypoint
+EXPOSE 3000
+CMD ["demo-entrypoint"]

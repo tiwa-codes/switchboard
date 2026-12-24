@@ -1,6 +1,7 @@
 import { ready } from "@/lib/server/db";
 import { hub } from "@/lib/server/hub";
 import { handleAtCallback } from "@/lib/server/voice";
+import { isDemo } from "@/lib/server/demo";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,6 +21,8 @@ const CLOCKS: Record<string, string> = {
  * drive it locally with `pnpm mock-call`.
  */
 export async function POST(request: Request) {
+  // No phone line is attached to the public demo. Try it with the builder's simulator instead.
+  if (isDemo()) return new Response("Not found", { status: 404 });
   const url = new URL(request.url);
   const live = process.env.AT_MODE === "live";
   const clock = !live ? CLOCKS[url.searchParams.get("clock") ?? ""] : undefined;

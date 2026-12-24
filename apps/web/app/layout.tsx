@@ -5,6 +5,7 @@ import "./globals.css";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { NavLinks } from "@/components/nav-links";
+import { isDemo } from "@/lib/server/demo";
 
 export const metadata: Metadata = {
   title: "Switchboard: an open-source call centre kit",
@@ -31,6 +32,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </a>
           </div>
         </header>
+        {isDemo() && (
+          <div className="border-b border-rail bg-signal/10 px-4 py-1.5 text-center font-mono text-[11px] text-dim" data-testid="demo-banner">
+            Live demo. Everyone shares one floor and you get a desk of your own. The phone line and publishing are off, and the floor
+            resets when it goes quiet.{" "}
+            <a className="text-signal hover:underline" href={process.env.NEXT_PUBLIC_REPO_URL ?? "https://github.com"}>
+              Run the full version yourself
+            </a>
+          </div>
+        )}
         {children}
       </body>
     </html>

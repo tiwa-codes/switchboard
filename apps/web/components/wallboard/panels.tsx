@@ -12,9 +12,17 @@ const REASON: Record<string, { label: string; color: string }> = {
 };
 
 /** Lost callers waiting for a call back, worked from your desk. */
-export function Callbacks({ callbacks, since }: { callbacks: CallbackView[]; since: (iso: string) => number }) {
+export function Callbacks({
+  callbacks,
+  deskId,
+  since,
+}: {
+  callbacks: CallbackView[];
+  deskId: string | null;
+  since: (iso: string) => number;
+}) {
   const [error, setError] = useState<string | null>(null);
-  const mine = callbacks.find((c) => c.status === "claimed" && c.claimedBy === "you");
+  const mine = callbacks.find((c) => c.status === "claimed" && c.claimedBy === deskId);
   const due = callbacks.filter((c) => c.status === "pending" && c.due).length;
 
   const act = async (action: string, extra?: Record<string, unknown>) => setError(await deskAction(action, extra));

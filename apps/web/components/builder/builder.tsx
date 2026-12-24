@@ -28,15 +28,16 @@ import { useSimulator } from "./use-simulator";
 const STORAGE_KEY = "switchboard:draft:v1";
 const nodeTypes = { flow: FlowNode };
 
-export function Builder() {
+/** `demo` hides publishing: the public demo has no phone line, and edits stay in the visitor's browser. */
+export function Builder({ demo = false }: { demo?: boolean }) {
   return (
     <ReactFlowProvider>
-      <BuilderInner />
+      <BuilderInner demo={demo} />
     </ReactFlowProvider>
   );
 }
 
-function BuilderInner() {
+function BuilderInner({ demo }: { demo: boolean }) {
   const initial = useMemo(() => toRF(demoFlow), []);
   const [nodes, setNodes] = useState<RFNode[]>(initial.nodes);
   const [edges, setEdges] = useState<Edge[]>(initial.edges);
@@ -297,9 +298,15 @@ function BuilderInner() {
           <div className="pointer-events-auto ml-auto flex gap-1.5">
             <button className="btn bg-panel" onClick={resetDemo}>Reset demo</button>
             <button className="btn bg-panel" onClick={exportJson}>Export JSON</button>
-            <button className="btn-hot" onClick={publish} disabled={errors.length > 0}>
-              Publish to line
-            </button>
+            {demo ? (
+              <span className="btn cursor-default bg-panel text-dim" title="The live demo has no phone line. Your flow is saved in this browser, and the simulator runs it.">
+                Saved in this browser
+              </span>
+            ) : (
+              <button className="btn-hot" onClick={publish} disabled={errors.length > 0}>
+                Publish to line
+              </button>
+            )}
           </div>
         </div>
 

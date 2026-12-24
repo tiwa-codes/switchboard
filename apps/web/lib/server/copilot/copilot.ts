@@ -70,18 +70,19 @@ export class Copilot {
   private proposals = new Map<string, Proposal>();
 
   constructor(
-    private readonly context: () => Promise<ToolContext>,
+    /** Builds the tools' context for the desk the request comes from. */
+    private readonly context: (desk?: { id: string; name: string }) => Promise<ToolContext>,
     private readonly planner: Planner,
     private readonly fallback?: Planner,
   ) {}
 
-  async ask(conversationId: string, role: Role, message: string): Promise<TurnResult> {
+  async ask(conversationId: string, role: Role, message: string, desk?: { id: string; name: string }): Promise<TurnResult> {
     this.sweep();
     const conversation = this.conversation(conversationId, role);
     const steps: Step[] = [];
     const proposals: { id: string; summary: string }[] = [];
     const tools = toolsFor(role);
-    const ctx = await this.context();
+    const ctx = await this.context(desk);
 
     const execute: Execute = async (name, raw) => {
       const tool = tools.find((t) => t.name === name);
@@ -154,7 +155,12 @@ export class Copilot {
    * Run a proposal. Only the conversation that received it can confirm it,
    * the role must still allow the tool, and it runs at most once.
    */
-  async confirm(proposalId: string, conversationId: string, role: Role): Promise<{ summary: string; result: unknown }> {
+  async confirm(
+    proposalId: string,
+    conversationId: string,
+    role: Role,
+    desk?: { id: string; name: string },
+  ): Promise<{ summary: string; result: unknown }> {
     this.sweep();
     const proposal = this.proposals.get(proposalId);
     if (!proposal || proposal.conversationId !== conversationId) {
@@ -165,7 +171,7 @@ export class Copilot {
     this.proposals.delete(proposalId);
     const conversation = this.conversations.get(conversationId);
     try {
-      const result = await tool.run(proposal.input, await this.context());
+      const result = await tool.run(proposal.input, await this.context(desk));
       conversation?.notes.push(`The user confirmed "${proposal.summary}". It succeeded: ${JSON.stringify(result)}`);
       return { summary: proposal.summary, result };
     } catch (err) {

@@ -7,6 +7,7 @@ import { Desk } from "./desk";
 import { deskAction } from "./desk-api";
 import { Activity, Callbacks } from "./panels";
 import { STATUS } from "./status";
+import { useMyDesk } from "./use-desk";
 import { clock, useWallboard } from "./use-wallboard";
 
 
@@ -15,6 +16,7 @@ const QUEUE_COLOR: Record<string, string> = { tokens: "#49d3ff", outages: "#ff8a
 
 export function Wallboard() {
   const { snap, conn, since } = useWallboard();
+  const desk = useMyDesk();
 
   if (!snap) {
     return (
@@ -39,8 +41,8 @@ export function Wallboard() {
   }
 
   const totals = totalsOf(snap);
-  const you = snap.agents.find((a) => a.id === "you");
-  const myMonitor = snap.monitors.find((m) => m.supervisorId === "you");
+  const you = desk.id ? snap.agents.find((a) => a.id === desk.id) : undefined;
+  const myMonitor = you ? snap.monitors.find((m) => m.supervisorId === you.id) : undefined;
 
   return (
     <div className="flex items-start">
@@ -85,6 +87,7 @@ export function Wallboard() {
           monitor={myMonitor}
           watchedName={snap.agents.find((a) => a.id === myMonitor?.agentId)?.name ?? null}
           since={since}
+          note={desk.note}
         />
       </section>
 
@@ -99,6 +102,7 @@ export function Wallboard() {
               <AgentTile
                 key={a.id}
                 agent={a}
+                mine={a.id === you?.id}
                 since={since}
                 monitor={snap.monitors.find((m) => m.agentId === a.id)}
                 canMonitor={you?.role === "supervisor" && a.id !== you.id && you.status !== "on_call" && you.status !== "ringing"}
@@ -106,7 +110,7 @@ export function Wallboard() {
             ))}
           </div>
         </div>
-        <Callbacks callbacks={snap.callbacks} since={since} />
+        <Callbacks callbacks={snap.callbacks} deskId={you?.id ?? null} since={since} />
       </section>
 
       <section className="grid gap-3 @5xl:grid-cols-2">
@@ -204,11 +208,13 @@ function Lane({ queue, calls, since }: { queue: QueueStats; calls: CallView[]; s
 
 function AgentTile({
   agent,
+  mine,
   since,
   monitor,
   canMonitor,
 }: {
   agent: AgentView;
+  mine: boolean;
   since: (iso: string) => number;
   monitor: MonitorView | undefined;
   canMonitor: boolean;
@@ -233,7 +239,7 @@ function AgentTile({
       <div className="absolute inset-y-0 left-0 w-1" style={{ background: s.color }} />
       <div className="flex items-center gap-2 pl-1.5">
         <span className="font-semibold">{agent.name}</span>
-        {!agent.isBot && <span className="rounded bg-signal/15 px-1.5 font-mono text-[9px] uppercase tracking-wider text-signal">you</span>}
+        {mine && <span className="rounded bg-signal/15 px-1.5 font-mono text-[9px] uppercase tracking-wider text-signal">you</span>}
         <span className="ml-auto font-mono text-[11px] tabular-nums text-dim">{clock(since(agent.statusSince))}</span>
       </div>
       <div className="mt-1 flex items-center gap-2 pl-1.5">

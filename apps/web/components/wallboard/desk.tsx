@@ -28,11 +28,14 @@ export function Desk({
   monitor,
   watchedName,
   since,
+  note,
 }: {
   agent: AgentView | undefined;
   monitor: MonitorView | undefined;
   watchedName: string | null;
   since: (iso: string) => number;
+  /** Shown instead of the desk when there is none, such as a full demo. */
+  note?: string | null;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -49,7 +52,7 @@ export function Desk({
     setPending(false);
   };
 
-  if (!agent) return <div className="bezel p-4 text-sm text-dim">Desk unavailable.</div>;
+  if (!agent) return <div className="bezel p-4 text-sm text-dim">{note ?? "Desk unavailable."}</div>;
   const s = STATUS[status];
   const elapsed = since(agent.statusSince);
   const ctx = agent.call?.context ?? {};
@@ -65,6 +68,7 @@ export function Desk({
         <span className="led" style={{ color: s.color }} />
         <p className="label !text-ink">Your desk</p>
         <span className="rounded bg-wrap/15 px-1.5 font-mono text-[9px] uppercase tracking-wider text-wrap">team lead</span>
+        {agent.id !== "you" && <span className="font-mono text-[10px] text-dim">{agent.name}</span>}
         <span className="ml-auto font-mono text-[10px] uppercase tracking-widest" style={{ color: s.color }} data-testid="desk-status">
           {s.label}
         </span>

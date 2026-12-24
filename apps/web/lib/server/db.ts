@@ -1,6 +1,7 @@
 import pg from "pg";
 import { QueueStore } from "@switchboard/queue";
 import { demoFlow, type FlowGraph } from "@switchboard/engine";
+import { GUEST_DESKS, isDemo, markActivity } from "./demo";
 
 /** Tables the web app owns on top of the queue engine's schema. */
 const APP_SCHEMA = /* sql */ `
@@ -57,7 +58,7 @@ export function databaseUrl(): string {
  */
 export function runtime(): Runtime {
   if (!g.__switchboard) {
-    const pool = new pg.Pool({ connectionString: databaseUrl(), max: 15 });
+    const pool = new pg.Pool({ connectionString: databaseUrl(), max: Number(process.env.PG_POOL_MAX ?? 15) });
     const store = new QueueStore(pool);
     const ready = (async () => {
       await store.migrate();
@@ -65,6 +66,8 @@ export function runtime(): Runtime {
       for (const q of QUEUES) await store.upsertQueue(q);
       for (const b of BOTS) await store.upsertAgent({ ...b, isBot: true });
       await store.upsertAgent({ ...YOU, isBot: false });
+      // In demo mode visitors lease guest desks instead of sharing "you".
+      if (isDemo()) for (const d of GUEST_DESKS) await store.upsertAgent({ ...d, isBot: false });
       // Bots start logged out; the floor logs them in when traffic runs.
       await pool.query("update sb_agents set status = 'offline', current_call_id = null where is_bot and status = 'available'");
       await pool.query(
@@ -82,6 +85,7 @@ export function runtime(): Runtime {
 }
 
 export async function ready(): Promise<Runtime> {
+  markActivity();
   const rt = runtime();
   await rt.ready;
   return rt;
@@ -90,4 +94,24 @@ export async function ready(): Promise<Runtime> {
 export async function publishedFlow(pool: pg.Pool): Promise<FlowGraph> {
   const { rows } = await pool.query("select graph from sb_flows where id = 'published'");
   return (rows[0]?.graph as FlowGraph | undefined) ?? demoFlow;
+}
+
+/**
+ * Put the floor back to how a fresh start finds it: no calls, callbacks,
+ * monitors or audit trail, the seeded staff on their original queues and
+ * logged out, and the sample flow on the line. The demo uses this when it has
+ * been idle for a while.
+ */
+export async function resetFloor(rt: Pick<Runtime, "pool" | "store">): Promise<void> {
+  const { pool, store } = rt;
+  await pool.query("truncate sb_ivr_sessions, sb_callbacks, sb_monitors, sb_audit, sb_calls cascade");
+  await pool.query("update sb_agents set status = 'offline', current_call_id = null, status_since = now()");
+  for (const b of BOTS) await store.upsertAgent({ ...b, isBot: true });
+  await store.upsertAgent({ ...YOU, isBot: false });
+  if (isDemo()) for (const d of GUEST_DESKS) await store.upsertAgent({ ...d, isBot: false });
+  await pool.query(
+    `insert into sb_flows (id, graph, published_at) values ('published', $1, now())
+     on conflict (id) do update set graph = excluded.graph, published_at = now()`,
+    [JSON.stringify(demoFlow)],
+  );
 }

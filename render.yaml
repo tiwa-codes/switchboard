@@ -1,0 +1,10 @@
+# One-click setup on Render: Dashboard > New > Blueprint > pick this repo.
+# It creates the free public demo from Dockerfile.demo. See "Live demo" in the README.
+services:
+  - type: web
+    name: switchboard-demo
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile.demo
+    healthCheckPath: /api/health
+    autoDeploy: true

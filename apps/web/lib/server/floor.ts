@@ -1,7 +1,6 @@
 import { TransitionError, type Agent, type QueueStore } from "@switchboard/queue";
 import type pg from "pg";
 import { screenPop } from "../crm";
-import { YOU } from "./db";
 
 /**
  * The simulated call centre floor.
@@ -20,8 +19,8 @@ export type TrafficLevel = "off" | "steady" | "busy" | "surge";
 export const TRAFFIC_RATES: Record<TrafficLevel, number> = { off: 0, steady: 8, busy: 18, surge: 40 };
 
 const TICK_MS = 500;
-const YOU_RING_SECONDS = 20;
-const YOU_WRAP_SECONDS = 45;
+const HUMAN_RING_SECONDS = 20;
+const HUMAN_WRAP_SECONDS = 45;
 
 const QUEUE_MIX = [
   { queue: "tokens", weight: 5, priority: 1 },
@@ -85,6 +84,13 @@ export class Floor {
   stop() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  /** Forget timers and patience after the database was reset under us. */
+  reset() {
+    this.due.clear();
+    this.patience.clear();
+    this.level = "steady";
   }
 
   async tick(): Promise<void> {
@@ -186,15 +192,14 @@ export class Floor {
     }
   }
 
-  /** The human desk is driven from the browser. The floor only handles timeouts. */
+  /** Human desks are driven from the browser. The floor only handles timeouts. */
   private async human(agent: Agent, now: number) {
-    if (agent.id !== YOU.id) return;
-    if (agent.status === "ringing" && this.isDue(agent, now, YOU_RING_SECONDS)) {
+    if (agent.status === "ringing" && this.isDue(agent, now, HUMAN_RING_SECONDS)) {
       // An unanswered offer goes back to the queue and the desk goes not ready,
       // the way most contact centre software treats a missed call.
       await this.store.decline(agent.id, agent.currentCallId!);
       await this.store.setAvailability(agent.id, false);
-    } else if (agent.status === "wrap_up" && this.isDue(agent, now, YOU_WRAP_SECONDS)) {
+    } else if (agent.status === "wrap_up" && this.isDue(agent, now, HUMAN_WRAP_SECONDS)) {
       await this.store.finishWrapUp(agent.id);
     }
   }
