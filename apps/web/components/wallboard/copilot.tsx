@@ -34,8 +34,7 @@ const newId = () =>
  * A chat column beside the wallboard (an overlay on narrow screens). Reads happen straight away; every change
  * comes back as a card that runs only when you press Confirm.
  */
-export function Copilot() {
-  const [open, setOpen] = useState(false);
+export function Copilot({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [role, setRole] = useState<Role>("supervisor");
   const [conversationId, setConversationId] = useState(newId);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -112,42 +111,24 @@ export function Copilot() {
 
   return (
     <>
-      {!open && (
-      <button
-        onClick={() => setOpen(true)}
-        className="group fixed bottom-5 right-5 z-40 flex items-center gap-3 rounded-full border border-signal/60 bg-void/90 py-2 pl-2 pr-4 shadow-[0_0_40px_-8px_rgb(255_178_36_/_0.6)] backdrop-blur transition hover:border-signal"
-        aria-expanded={false}
-        data-testid="copilot-toggle"
-      >
-        <span className="relative grid size-8 place-items-center rounded-full bg-signal text-void">
-          <span className="absolute inset-0 animate-ping rounded-full bg-signal/40" />
-          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-            <path d="M8 1v3M8 12v3M1 8h3M12 8h3M3 3l2 2M11 11l2 2M13 3l-2 2M5 11l-2 2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-          </svg>
-        </span>
-        <span className="font-mono text-xs uppercase tracking-widest text-signal">Ask the floor</span>
-      </button>
-      )}
-
       <aside
-        className={`fixed bottom-0 right-0 top-12 z-30 w-[420px] max-w-full flex-col border-l border-rail bg-deck/95 backdrop-blur-md lg:sticky lg:h-[calc(100dvh-3rem)] lg:shrink-0 ${
+        className={`fixed bottom-0 right-0 top-14 z-30 w-[420px] max-w-full flex-col border-l border-rail bg-panel lg:sticky lg:h-[calc(100dvh-3.5rem)] lg:shrink-0 ${
           open ? "animate-rise flex" : "hidden"
         }`}
         data-testid="copilot"
       >
-        <div className="border-b border-rail p-3">
+        <div className="border-b border-rail p-5">
           <div className="flex items-center gap-2">
-            <span className="led" style={{ color: "var(--color-signal)" }} />
-            <p className="font-semibold">Floor copilot</p>
-            <div className="ml-auto flex rounded-md border border-rail bg-panel p-0.5" role="radiogroup" aria-label="Acting as">
+            <h2 className="text-xl font-semibold tracking-tight">Ask the floor</h2>
+            <div className="ml-auto flex rounded-[10px] bg-rail p-1" role="radiogroup" aria-label="Acting as">
               {(["supervisor", "agent"] as const).map((r) => (
                 <button
                   key={r}
                   role="radio"
                   aria-checked={role === r}
                   onClick={() => switchRole(r)}
-                  className={`rounded px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider transition ${
-                    role === r ? "bg-signal/15 text-signal" : "text-dim hover:text-ink"
+                  className={`h-7 rounded-[7px] px-2.5 text-sm font-medium capitalize transition ${
+                    role === r ? "bg-panel text-ink" : "text-dim hover:text-ink"
                   }`}
                 >
                   {r}
@@ -155,8 +136,8 @@ export function Copilot() {
               ))}
             </div>
             <button
-              onClick={() => setOpen(false)}
-              className="grid size-6 place-items-center rounded-md border border-rail font-mono text-sm text-dim transition hover:border-signal hover:text-signal"
+              onClick={onClose}
+              className="grid size-9 place-items-center rounded-lg text-2xl leading-none text-dim transition hover:bg-deck hover:text-ink"
               aria-label="Close copilot"
               title="Close copilot"
               data-testid="copilot-close"
@@ -164,19 +145,19 @@ export function Copilot() {
               ×
             </button>
           </div>
-          <p className="mt-1.5 text-[11.5px] leading-snug text-dim">
+          <p className="mt-2 text-sm leading-snug text-dim">
             Ask about the floor in plain English. Changes come back as cards and only happen when you confirm. Acting as an agent hides the
             supervisor tools on the server, not just in the UI.
           </p>
         </div>
 
-        <div ref={scroller} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3" data-testid="copilot-log">
+        <div ref={scroller} className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5" data-testid="copilot-log">
           {entries.length === 0 && (
             <div className="space-y-2">
-              <p className="label">Try</p>
+              <p className="font-semibold">Try asking</p>
               <div className="flex flex-wrap gap-1.5">
                 {SUGGESTIONS[role].map((s) => (
-                  <button key={s} onClick={() => ask(s)} className="rounded-full border border-rail bg-panel px-3 py-1 text-[12px] text-ink/90 transition hover:border-signal hover:text-signal">
+                  <button key={s} onClick={() => ask(s)} className="h-9 rounded-full border border-rail-hi bg-panel px-3.5 transition hover:bg-deck">
                     {s}
                   </button>
                 ))}
@@ -186,10 +167,10 @@ export function Copilot() {
           {entries.map((e) =>
             e.who === "you" ? (
               <div key={e.id} className="animate-rise ml-10 text-right">
-                <span className="inline-block rounded-lg rounded-tr-sm bg-ring/10 px-3 py-1.5 text-[13px] text-ring">{e.text}</span>
+                <span className="inline-block rounded-xl rounded-tr-sm bg-desk px-3.5 py-2 text-left text-white">{e.text}</span>
               </div>
             ) : e.who === "error" ? (
-              <p key={e.id} className="animate-rise font-mono text-[11px] text-alert">
+              <p key={e.id} className="animate-rise font-medium text-alert">
                 {e.text}
               </p>
             ) : (
@@ -200,10 +181,10 @@ export function Copilot() {
                       <span
                         key={i}
                         title={s.error}
-                        className="rounded px-1.5 py-0.5 font-mono text-[9.5px]"
+                        className="rounded-md px-2 py-0.5 text-[13px]"
                         style={{
                           color: s.outcome === "error" ? "var(--color-alert)" : s.outcome === "proposed" ? "var(--color-signal)" : "var(--color-dim)",
-                          background: "var(--color-panel)",
+                          background: "var(--color-deck)",
                         }}
                       >
                         {s.outcome === "read" ? "read" : s.outcome === "proposed" ? "proposed" : "refused"} · {s.tool}
@@ -211,23 +192,23 @@ export function Copilot() {
                     ))}
                   </div>
                 )}
-                <p className="text-[13.5px] leading-relaxed text-ink">{e.text}</p>
+                <p className="leading-relaxed text-ink">{e.text}</p>
                 {e.proposals.map((p) => (
-                  <div key={p.id} className="rounded-lg border border-signal/50 bg-signal/5 p-2.5" data-testid="proposal">
-                    <p className="font-mono text-[10px] uppercase tracking-wider text-signal">Proposed change</p>
-                    <p className="mt-1 text-sm font-semibold">{p.summary}</p>
+                  <div key={p.id} className="rounded-xl border-2 border-signal p-4" data-testid="proposal">
+                    <p className="text-dim">Proposed change</p>
+                    <p className="mt-0.5 text-base font-semibold">{p.summary}</p>
                     {p.state === "open" || p.state === "running" ? (
                       <div className="mt-2 flex gap-1.5">
-                        <button className="btn-hot flex-1" disabled={p.state === "running"} onClick={() => decide(p.id, true)} data-testid="confirm">
+                        <button className="h-10 flex-1 rounded-lg bg-desk font-semibold text-white transition hover:bg-desk-2 disabled:opacity-60" disabled={p.state === "running"} onClick={() => decide(p.id, true)} data-testid="confirm">
                           Confirm
                         </button>
-                        <button className="btn flex-1" disabled={p.state === "running"} onClick={() => decide(p.id, false)}>
+                        <button className="fbtn h-10 flex-1" disabled={p.state === "running"} onClick={() => decide(p.id, false)}>
                           Cancel
                         </button>
                       </div>
                     ) : (
                       <p
-                        className="mt-1 font-mono text-[11px]"
+                        className="mt-1.5 font-medium"
                         style={{ color: p.state === "done" ? "var(--color-live)" : p.state === "failed" ? "var(--color-alert)" : "var(--color-dim)" }}
                       >
                         {p.state === "done" ? "Done. Logged in the audit trail as a copilot action." : p.state === "failed" ? p.note : "Cancelled."}
@@ -235,7 +216,7 @@ export function Copilot() {
                     )}
                   </div>
                 ))}
-                <p className="font-mono text-[9.5px] uppercase tracking-wider text-faint">
+                <p className="text-[13px] text-dim">
                   {e.engine === "claude" ? "Claude" : "Offline planner"}
                   {e.notice ? ` · ${e.notice}` : ""}
                 </p>
@@ -245,14 +226,14 @@ export function Copilot() {
           {busy && (
             <div className="flex gap-1">
               {[0, 1, 2].map((i) => (
-                <span key={i} className="led !size-1.5 animate-pulse" style={{ color: "var(--color-signal)", animationDelay: `${i * 150}ms` }} />
+                <span key={i} className="size-2 animate-pulse rounded-full bg-current" style={{ color: "var(--color-signal)", animationDelay: `${i * 150}ms` }} />
               ))}
             </div>
           )}
         </div>
 
         <form
-          className="flex gap-2 border-t border-rail p-3"
+          className="flex gap-2 border-t border-rail p-4"
           onSubmit={(ev) => {
             ev.preventDefault();
             void ask(draft);
@@ -260,14 +241,15 @@ export function Copilot() {
         >
           <input
             ref={input}
-            className="field !py-2 !text-[13px] !font-display"
+            aria-label="Ask the floor"
+            className="h-11 min-w-0 flex-1 rounded-lg border border-rail-hi bg-panel px-3.5 placeholder:text-dim"
             placeholder={role === "supervisor" ? "Ask, or tell it what to change" : "Ask about the floor"}
             value={draft}
             maxLength={500}
             onChange={(e) => setDraft(e.target.value)}
             data-testid="copilot-input"
           />
-          <button className="btn-hot" disabled={busy || !draft.trim()}>
+          <button className="h-11 rounded-lg bg-desk px-5 font-semibold text-white transition hover:bg-desk-2 disabled:bg-rail disabled:text-dim" disabled={busy || !draft.trim()}>
             Send
           </button>
         </form>

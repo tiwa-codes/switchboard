@@ -197,7 +197,7 @@ function BuilderInner({ demo }: { demo: boolean }) {
   };
 
   return (
-    <div className="grid h-[calc(100dvh-3rem)] grid-cols-[208px_1fr_340px]">
+    <div className="grid h-[calc(100dvh-3.5rem)] grid-cols-[208px_1fr_340px]">
       {/* Palette */}
       <aside className="flex min-h-0 flex-col border-r border-rail bg-deck/60">
         <div className="border-b border-rail p-3">

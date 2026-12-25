@@ -11,6 +11,7 @@ export const dynamic = "force-dynamic";
 type DeskAction =
   | "available"
   | "offline"
+  | "take"
   | "answer"
   | "decline"
   | "hangup"
@@ -22,6 +23,7 @@ type DeskAction =
   | "monitor_stop";
 
 const MODES: MonitorMode[] = ["listen", "whisper", "barge"];
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /**
  * Which desk is mine. In demo mode this hands the visitor a desk of their own
@@ -67,6 +69,9 @@ async function act(deskId: string, body: { action?: DeskAction; callId?: string;
       return json(await store.setAvailability(deskId, true));
     case "offline":
       return json(await store.setAvailability(deskId, false));
+    case "take":
+      if (typeof body.callId !== "string" || !UUID.test(body.callId)) return json({ error: "callId is required." }, 400);
+      return json(await store.take(deskId, body.callId, by));
     case "answer":
       return json(await store.answer(deskId, needCall()));
     case "decline":

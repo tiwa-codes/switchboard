@@ -20,6 +20,13 @@
   --color-ring: #49d3ff; /* ringing, offers */
   --color-wrap: #a98bff; /* wrap up */
   --color-alert: #ff4d7d; /* errors, abandoned */
+  --color-brand: #ff5f3d;
+
+  /* The desk panel on the live floor. */
+  --color-desk: #0c2f3a;
+  --color-desk-2: #1c414c;
+  --color-desk-line: #2b505b;
+  --color-desk-dim: #b5cbd2;
 
   --animate-pulse-ring: pulse-ring 1.1s ease-in-out infinite;
   --animate-flow: flow 1.2s linear infinite;
@@ -92,6 +99,54 @@
     placeholder:text-faint focus:border-signal focus:outline-none;
 }
 
+/* Buttons on the live floor: outline, the one that matters, and on the desk panel. */
+@utility fbtn {
+  @apply inline-flex items-center justify-center rounded-lg border border-rail-hi bg-panel px-4 font-semibold text-ink transition
+    hover:bg-deck disabled:cursor-not-allowed disabled:border-transparent disabled:bg-deck disabled:text-dim;
+}
+@utility fbtn-go {
+  @apply inline-flex h-14 items-center justify-center rounded-[10px] bg-alert px-5 text-lg font-semibold text-white transition
+    hover:bg-[#b82e10] disabled:cursor-not-allowed disabled:opacity-60;
+}
+@utility fbtn-desk {
+  @apply inline-flex h-14 items-center justify-center rounded-[10px] bg-desk-2 px-5 text-lg font-semibold text-white transition
+    hover:bg-desk-line disabled:cursor-not-allowed disabled:opacity-60;
+}
+.voice-bar { animation: voice 0.7s ease-in-out infinite alternate; }
+@keyframes voice { from { transform: scaleY(0.35); } to { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .voice-bar, .animate-rise { animation: none; }
+}
+
+/*
+ * The light look, for pages that opt in with data-theme="floor". It only
+ * swaps the tokens above, so the header and banner follow along.
+ */
+html:has([data-theme="floor"]) { color-scheme: light; }
+body:has([data-theme="floor"]) {
+  --font-display: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+  --color-void: #e8edef;
+  --color-deck: #eef2f3;
+  --color-panel: #ffffff;
+  --color-rail: #d9e1e4;
+  --color-rail-hi: #b9c6cb;
+  --color-ink: #0c2129;
+  --color-dim: #43565f;
+  --color-faint: #5a6c74;
+  --color-signal: #0c2f3a;
+  --color-live: #0f776d;
+  --color-ring: #2d5bd7;
+  --color-wrap: #8c3f86;
+  --color-alert: #d93a17;
+  --color-brand: #d93a17;
+  font-family: var(--font-display);
+  font-size: 15px;
+  color: var(--color-ink);
+  background: var(--color-void);
+}
+[data-theme="floor"] button { cursor: pointer; }
+[data-theme="floor"] button:disabled { cursor: not-allowed; }
+[data-theme="floor"] .bg-desk :focus-visible { outline-color: #fff; }
 
 /* React Flow, restyled for the control room. */
 .react-flow {

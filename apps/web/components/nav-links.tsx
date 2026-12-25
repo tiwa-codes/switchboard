@@ -4,8 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const LINKS = [
-  { href: "/builder", label: "IVR builder" },
-  { href: "/wallboard", label: "Wallboard" },
+  { href: "/wallboard", label: "Floor" },
+  { href: "/builder", label: "Call flows" },
 ];
 
 export function NavLinks() {
@@ -18,8 +18,9 @@ export function NavLinks() {
           <Link
             key={l.href}
             href={l.href}
-            className={`rounded px-2.5 py-1 font-mono text-[11px] uppercase tracking-widest transition ${
-              active ? "bg-signal/10 text-signal" : "text-dim hover:text-ink"
+            aria-current={active ? "page" : undefined}
+            className={`whitespace-nowrap rounded-lg px-3 py-1.5 text-[15px] font-semibold transition ${
+              active ? "bg-panel text-ink" : "text-dim hover:text-ink"
             }`}
           >
             {l.label}

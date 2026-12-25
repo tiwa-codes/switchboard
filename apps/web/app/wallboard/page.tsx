@@ -1,7 +1,11 @@
 import { Wallboard } from "@/components/wallboard/wallboard";
 
-export const metadata = { title: "Live wallboard · Switchboard" };
+export const metadata = { title: "Live floor · Switchboard" };
 
 export default function WallboardPage() {
-  return <Wallboard />;
+  return (
+    <div data-theme="floor">
+      <Wallboard />
+    </div>
+  );
 }

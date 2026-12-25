@@ -7,8 +7,8 @@ An open-source call centre kit, small enough to read in an afternoon and complet
 ![IVR builder during a test call](docs/screenshots/builder.png)
 *A test call lighting up its path through the IVR flow.*
 
-![Live wallboard with the floor copilot open](docs/screenshots/wallboard.png)
-*The live wallboard, with the copilot waiting for Confirm before it changes anything.*
+![The live floor with the copilot open](docs/screenshots/wallboard.png)
+*The live floor, with the copilot waiting for Confirm before it changes anything.*
 
 - **IVR builder.** Drag menus, digit capture, opening hours, queues, voicemail and transfers onto a canvas. A compiler checks the graph before any caller can fall off it.
 - **Phone simulator.** Dial in from the browser with real DTMF keypad tones (and optional speech), and watch the call light up each node it passes through.
@@ -101,9 +101,9 @@ pnpm e2e                           # builds the app and drives it in Chromium
 | Suite | What it covers |
 | --- | --- |
 | `packages/engine` (29) | Graph checks (missing start, unwired outputs, duplicate keys, bad hours, bad lookups, silent loops via Tarjan's algorithm), the interpreter (menus, retries, fallbacks, digit capture, lookups and failing data sources, queue outcomes, hang ups), opening hours across time zones, Africa's Talking XML in and out |
-| `packages/queue` (22) | Priority then first-in-first-out ordering, longest-idle dispatch, 30 agents racing for 300 calls, 8 dispatchers racing, decline keeps the caller's place, wrong-state transitions refused, callbacks (dedupe, misdial filter, retries, drop), listen/whisper/barge rules and audio routing, monitoring supervisors kept out of the queue, audit entries, wallboard numbers |
-| `apps/web` (43) | The webhook end to end against Postgres (greeting, balance, verified vs phone-only screen pop, voicemail callbacks, timeouts, hang ups, calls keeping their flow after a new publish), the simulated floor, the copilot (role filtering, confirm runs once and only for its own conversation, refused tools, the Claude loop against a scripted client, falling back offline), demo mode (a desk per visitor, expiring leases, publishing and the webhook switched off, caps and rate limits, the copilot staying offline, idle wind-down and reset) |
-| `apps/web/e2e` (5) | The builder, the compiler blocking a broken flow, a caller going from the simulator onto your desk with a verified screen pop, after-hours voicemail, the copilot proposing and confirming a change and refusing it to an agent |
+| `packages/queue` (26) | A supervisor taking one chosen caller while dispatchers race for them, priority then first-in-first-out ordering, longest-idle dispatch, 30 agents racing for 300 calls, 8 dispatchers racing, decline keeps the caller's place, wrong-state transitions refused, callbacks (dedupe, misdial filter, retries, drop), listen/whisper/barge rules and audio routing, monitoring supervisors kept out of the queue, audit entries, wallboard numbers |
+| `apps/web` (49) | The webhook end to end against Postgres (greeting, balance, verified vs phone-only screen pop, voicemail callbacks, timeouts, hang ups, calls keeping their flow after a new publish), the simulated floor, the copilot (role filtering, confirm runs once and only for its own conversation, refused tools, the Claude loop against a scripted client, falling back offline), what the floor headline says needs doing, demo mode (a desk per visitor, expiring leases, publishing and the webhook switched off, caps and rate limits, the copilot staying offline, idle wind-down and reset) |
+| `apps/web/e2e` (6) | The builder, a supervisor taking a waiting caller, the compiler blocking a broken flow, a caller going from the simulator onto your desk with a verified screen pop, after-hours voicemail, the copilot proposing and confirming a change and refusing it to an agent |
 
 The concurrency test is worth reading: remove `for update skip locked` from `claimNext` and it fails, because two agents get offered the same caller.
 
