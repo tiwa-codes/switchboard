@@ -156,7 +156,7 @@ describe("demo mode routes", () => {
     expect(res.headers.get("x-switchboard-desk")).toBe(a.desk.id);
     expect((await store.getAgent(a.desk.id))?.status).toBe("available");
     expect((await store.getAgent(b.desk.id))?.status).toBe("offline");
-    expect((await store.getAgent("you"))?.status).toBe("offline");
+    expect((await store.getAgent("you"))?.status ?? "offline").toBe("offline");
   });
 
   it("sets the cookie as Secure and HttpOnly", async () => {
@@ -171,12 +171,22 @@ describe("demo mode routes", () => {
     expect(late.error).toMatch(/Every demo desk is taken/);
   });
 
-  it("leaves empty guest desks off the wallboard", async () => {
+  it("leaves empty guest desks and the local \"you\" desk off the wallboard", async () => {
     const ann = visitor();
     const mine = (await (await ann.getDesk()).json()).desk.id;
     const snap = await (await hub()).current();
     const guests = snap.agents.filter((a) => a.id.startsWith("guest-")).map((a) => a.id);
     expect(guests).toEqual([mine]);
+    expect(snap.agents.map((a) => a.id)).not.toContain("you");
+  });
+
+  it("does not put the local \"you\" desk back on the floor when it resets", async () => {
+    const { resetFloor } = await import("@/lib/server/db");
+    // A database first used outside demo mode has a "you" desk, possibly logged in.
+    await store.upsertAgent({ id: "you", name: "You", queues: ["tokens"], isBot: false });
+    await pool.query("update sb_agents set status = 'available' where id = 'you'");
+    await resetFloor({ store, pool });
+    expect((await store.getAgent("you"))?.status).toBe("offline");
   });
 
   it("switches off publishing and the phone line webhook", async () => {

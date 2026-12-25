@@ -1,6 +1,6 @@
 import pg from "pg";
 import { snapshot, type WallboardSnapshot } from "@switchboard/queue";
-import { databaseUrl, ready, resetFloor, runtime } from "./db";
+import { databaseUrl, ready, resetFloor, runtime, YOU } from "./db";
 import { DEMO_LIMITS, isDemo, lastActivity, markActivity } from "./demo";
 import { leases, windDown } from "./desks";
 import { Floor } from "./floor";
@@ -71,9 +71,10 @@ class Hub {
     const rt = await ready();
     const snap = await snapshot(rt.pool);
     if (!isDemo()) return snap;
-    // Unleased guest desks are empty chairs: leave them off the board.
+    // Unleased guest desks are empty chairs, and "you" is the local desk nobody sits at here: leave them off the board.
     const held = leases().leased();
-    return { ...snap, agents: snap.agents.filter((a) => !a.id.startsWith("guest-") || held.has(a.id)) };
+    const seated = (id: string) => (id.startsWith("guest-") ? held.has(id) : id !== YOU.id);
+    return { ...snap, agents: snap.agents.filter((a) => seated(a.id)) };
   }
 
   /** Demo housekeeping. Runs every UPKEEP_MS while DEMO_MODE is on. */

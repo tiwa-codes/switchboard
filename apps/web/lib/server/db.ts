@@ -65,9 +65,8 @@ export function runtime(): Runtime {
       await pool.query(APP_SCHEMA);
       for (const q of QUEUES) await store.upsertQueue(q);
       for (const b of BOTS) await store.upsertAgent({ ...b, isBot: true });
-      await store.upsertAgent({ ...YOU, isBot: false });
       // In demo mode visitors lease guest desks instead of sharing "you".
-      if (isDemo()) for (const d of GUEST_DESKS) await store.upsertAgent({ ...d, isBot: false });
+      await seedHumanDesks(store, pool);
       // Bots start logged out; the floor logs them in when traffic runs.
       await pool.query("update sb_agents set status = 'offline', current_call_id = null where is_bot and status = 'available'");
       await pool.query(
@@ -107,11 +106,21 @@ export async function resetFloor(rt: Pick<Runtime, "pool" | "store">): Promise<v
   await pool.query("truncate sb_ivr_sessions, sb_callbacks, sb_monitors, sb_audit, sb_calls cascade");
   await pool.query("update sb_agents set status = 'offline', current_call_id = null, status_since = now()");
   for (const b of BOTS) await store.upsertAgent({ ...b, isBot: true });
-  await store.upsertAgent({ ...YOU, isBot: false });
-  if (isDemo()) for (const d of GUEST_DESKS) await store.upsertAgent({ ...d, isBot: false });
+  await seedHumanDesks(store, pool);
   await pool.query(
     `insert into sb_flows (id, graph, published_at) values ('published', $1, now())
      on conflict (id) do update set graph = excluded.graph, published_at = now()`,
     [JSON.stringify(demoFlow)],
   );
+}
+
+/** Locally there is one human desk, "you". The demo has guest desks instead, so "you" would sit there unused. */
+async function seedHumanDesks(store: QueueStore, pool: pg.Pool): Promise<void> {
+  if (!isDemo()) {
+    await store.upsertAgent({ ...YOU, isBot: false });
+    return;
+  }
+  for (const d of GUEST_DESKS) await store.upsertAgent({ ...d, isBot: false });
+  // A database that started outside demo mode still has "you". Leave its history alone and only take it off the floor.
+  await pool.query("update sb_agents set status = 'offline', current_call_id = null where id = $1", [YOU.id]);
 }
