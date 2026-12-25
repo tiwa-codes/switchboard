@@ -301,6 +301,41 @@ export class QueueStore {
     });
   }
 
+  /**
+   * A supervisor picks up one specific waiting caller, ahead of the line.
+   *
+   * Works from available or offline, and connects straight away because the
+   * supervisor already chose the call. The call row is taken with SKIP LOCKED:
+   * if a dispatcher or another desk is handling it, this fails at once instead
+   * of waiting and then grabbing a call that has moved on.
+   */
+  async take(agentId: string, callId: string, by?: Actor): Promise<Call> {
+    return this.tx(async (db) => {
+      const agent = await this.lockAgent(db, agentId);
+      if (agent.role !== "supervisor") throw new TransitionError("Only a supervisor can pick a caller out of the line.");
+      if (agent.status !== "available" && agent.status !== "offline") {
+        throw new TransitionError(`${agent.name} is ${agent.status.replace("_", " ")} and cannot take another call.`);
+      }
+      const watching = await db.query("select 1 from sb_monitors where supervisor_id = $1 and ended_at is null", [agentId]);
+      if (watching.rowCount) throw new TransitionError("Stop listening to the other call first.");
+      const { rows: picked } = await db.query(
+        "select queue from sb_calls where id = $1 and status = 'waiting' for update skip locked",
+        [callId],
+      );
+      if (!picked[0]) throw new TransitionError("Someone else got to that caller first.");
+      if (!agent.queues.includes(picked[0].queue)) throw new TransitionError(`${agent.name} does not serve that queue.`);
+      const { rows } = await db.query(
+        `update sb_calls set status = 'connected', agent_id = $2, offered_at = now(), answered_at = now(), offers = offers + 1
+          where id = $1 returning *`,
+        [callId, agentId],
+      );
+      await this.setAgent(db, agentId, "on_call", callId);
+      const call = toCall(rows[0]!);
+      if (by) await this.audit(db, by, "call.take", call.caller, { queue: call.queue });
+      return call;
+    });
+  }
+
   async answer(agentId: string, callId: string): Promise<Call> {
     return this.tx(async (db) => {
       await this.expectAgent(db, agentId, "ringing", callId);

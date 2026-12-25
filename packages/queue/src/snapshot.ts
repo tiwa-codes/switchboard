@@ -24,7 +24,7 @@ export interface AgentView {
   queues: string[];
   isBot: boolean;
   role: AgentRole;
-  call: { id: string; caller: string; queue: string; context: Record<string, string> } | null;
+  call: { id: string; caller: string; queue: string; context: Record<string, string>; earlierCalls: number } | null;
 }
 
 export interface CallView {
@@ -36,7 +36,24 @@ export interface CallView {
   enqueuedAt: string;
   agentName: string | null;
   waitSeconds: number;
+  /** What we know about the caller. Only sent for callers still in line. */
+  context?: Record<string, string>;
+  /** Other calls from this number in the week before this one. Only sent for callers still in line. */
+  earlierCalls?: number;
 }
+
+/** One answered call on an agent's timeline. */
+export interface TimelineView {
+  callId: string;
+  agentId: string;
+  queue: string;
+  start: string;
+  /** Null while they are still talking. */
+  end: string | null;
+}
+
+/** How far back the agent timeline goes. */
+export const TIMELINE_MINUTES = 10;
 
 export interface MonitorView {
   callId: string;
@@ -79,11 +96,14 @@ export interface WallboardSnapshot {
   /** Open callbacks, oldest first. */
   callbacks: CallbackView[];
   audit: AuditView[];
+  /** Calls each agent answered in the last timelineMinutes. */
+  timeline: TimelineView[];
+  timelineMinutes: number;
 }
 
 /** One round trip worth of wallboard data. "Today" means today in the database's time zone. */
 export async function snapshot(pool: Pool): Promise<WallboardSnapshot> {
-  const [queues, agents, waiting, recent, now, monitors, callbacks, audit] = await Promise.all([
+  const [queues, agents, waiting, recent, now, monitors, callbacks, audit, timeline] = await Promise.all([
     pool.query(`
       select q.id, q.label, q.sla_seconds,
         count(*) filter (where c.status = 'waiting')::int as waiting,
@@ -100,11 +120,17 @@ export async function snapshot(pool: Pool): Promise<WallboardSnapshot> {
       group by q.id
       order by q.position, q.id`),
     pool.query(`
-      select a.*, c.caller, c.queue as call_queue, c.context as call_context
+      select a.*, c.caller, c.queue as call_queue, c.context as call_context,
+             (select count(*)::int from sb_calls e
+                 where e.caller = c.caller and e.enqueued_at < c.enqueued_at
+                   and e.enqueued_at > c.enqueued_at - interval '7 days') as earlier_calls
         from sb_agents a left join sb_calls c on c.id = a.current_call_id
        order by a.is_bot, a.name`),
     pool.query(`
-      select c.*, a.name as agent_name, extract(epoch from now() - c.enqueued_at)::float as wait
+      select c.*, a.name as agent_name, extract(epoch from now() - c.enqueued_at)::float as wait,
+             (select count(*)::int from sb_calls e
+                 where e.caller = c.caller and e.enqueued_at < c.enqueued_at
+                   and e.enqueued_at > c.enqueued_at - interval '7 days') as earlier_calls
         from sb_calls c left join sb_agents a on a.id = c.agent_id
        where c.status in ('waiting', 'offered')
        order by c.priority desc, c.enqueued_at, c.id
@@ -125,6 +151,13 @@ export async function snapshot(pool: Pool): Promise<WallboardSnapshot> {
       select *, not_before <= now() as due from sb_callbacks
        where status in ('pending', 'claimed') order by created_at, id limit 30`),
     pool.query("select id, at, actor, via, action, subject from sb_audit order by at desc, id desc limit 12"),
+    pool.query(
+      `select id, agent_id, queue, answered_at, ended_at from sb_calls
+        where agent_id is not null and answered_at is not null
+          and coalesce(ended_at, now()) > now() - make_interval(mins => $1)
+        order by answered_at`,
+      [TIMELINE_MINUTES],
+    ),
   ]);
 
   const callView = (r: Record<string, any>): CallView => ({
@@ -192,10 +225,18 @@ export async function snapshot(pool: Pool): Promise<WallboardSnapshot> {
       isBot: r.is_bot,
       role: r.role,
       call: r.current_call_id
-        ? { id: r.current_call_id, caller: r.caller, queue: r.call_queue, context: r.call_context ?? {} }
+        ? { id: r.current_call_id, caller: r.caller, queue: r.call_queue, context: r.call_context ?? {}, earlierCalls: r.earlier_calls }
         : null,
     })),
-    waiting: waiting.rows.map(callView),
+    waiting: waiting.rows.map((r) => ({ ...callView(r), context: r.context ?? {}, earlierCalls: r.earlier_calls })),
     recent: recent.rows.map(callView),
+    timelineMinutes: TIMELINE_MINUTES,
+    timeline: timeline.rows.map((r) => ({
+      callId: r.id,
+      agentId: r.agent_id,
+      queue: r.queue,
+      start: new Date(r.answered_at).toISOString(),
+      end: r.ended_at ? new Date(r.ended_at).toISOString() : null,
+    })),
   };
 }

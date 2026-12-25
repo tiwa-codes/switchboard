@@ -237,6 +237,67 @@ describe("longest idle dispatch", () => {
   });
 });
 
+describe("taking a specific caller", () => {
+  const lead = async (id = "lead") => {
+    await store.upsertAgent({ id, name: id, queues: ["general"], role: "supervisor" });
+    return id;
+  };
+
+  it("connects the chosen caller even when they are not next, and logs who did it", async () => {
+    await store.enqueue({ queue: "general", caller: "+1", priority: 5 });
+    const chosen = await store.enqueue({ queue: "general", caller: "+2" });
+    await lead(); // offline: a supervisor can step in without joining the rota
+    const call = await store.take("lead", chosen.id, { actor: "Lead" });
+    expect(call).toMatchObject({ id: chosen.id, status: "connected", agentId: "lead", offers: 1 });
+    expect(await store.getAgent("lead")).toMatchObject({ status: "on_call", currentCallId: chosen.id });
+    const { rows } = await pool.query("select actor, action, subject from sb_audit");
+    expect(rows).toEqual([{ actor: "Lead", action: "call.take", subject: "+2" }]);
+  });
+
+  it("refuses agents, busy desks, other queues and callers who already left the line", async () => {
+    const a = await store.enqueue({ queue: "general", caller: "+1" });
+    const b = await store.enqueue({ queue: "general", caller: "+2" });
+    const vip = await store.enqueue({ queue: "vip", caller: "+3" });
+    await agent("ada");
+    await expect(store.take("ada", a.id)).rejects.toThrow(/supervisor/);
+    await lead();
+    await expect(store.take("lead", vip.id)).rejects.toThrow(/queue/);
+    await store.take("lead", a.id);
+    await expect(store.take("lead", b.id)).rejects.toThrow(TransitionError);
+    await lead("second");
+    await expect(store.take("second", a.id)).rejects.toThrow(/first/);
+  });
+
+  it("gives a caller to exactly one desk when supervisors and dispatchers race", async () => {
+    const ids = await Promise.all(Array.from({ length: 8 }, (_, i) => lead(`lead-${i}`)));
+    for (let i = 0; i < 4; i++) await agent(`agent-${i}`);
+    for (let round = 0; round < 10; round++) {
+      const call = await store.enqueue({ queue: "general", caller: `+${round}` });
+      const results = await Promise.allSettled([...ids.map((id) => store.take(id, call.id)), store.dispatch(), store.dispatch()]);
+      const taken = results.slice(0, ids.length).filter((r) => r.status === "fulfilled").length;
+      const { rows } = await pool.query("select id from sb_agents where current_call_id = $1", [call.id]);
+      expect(rows).toHaveLength(1);
+      expect(taken).toBeLessThanOrEqual(1);
+      await pool.query("update sb_agents set status = 'available', current_call_id = null where current_call_id = $1", [call.id]);
+      await pool.query("update sb_calls set status = 'completed', ended_at = now() where id = $1", [call.id]);
+    }
+  });
+
+  it("puts answered calls on the agent's timeline and counts earlier calls from the same number", async () => {
+    const first = await store.enqueue({ queue: "general", caller: "+1" });
+    await agent("ada");
+    await store.claimNext("ada");
+    await store.answer("ada", first.id);
+    await store.complete("ada", first.id);
+    await store.enqueue({ queue: "general", caller: "+1", context: { plan: "Prepaid" } });
+    const snap = await snapshot(pool);
+    expect(snap.timeline).toHaveLength(1);
+    expect(snap.timeline[0]).toMatchObject({ callId: first.id, agentId: "ada", queue: "general" });
+    expect(snap.timeline[0]!.end).not.toBeNull();
+    expect(snap.waiting[0]).toMatchObject({ caller: "+1", earlierCalls: 1, context: { plan: "Prepaid" } });
+  });
+});
+
 describe("missed call recovery", () => {
   async function lose(caller: string, how: "abandon" | "overflow", waitedSeconds: number) {
     const call = await store.enqueue({ queue: "general", caller, maxWaitSeconds: 30 });

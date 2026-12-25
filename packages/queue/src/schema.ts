@@ -44,6 +44,8 @@ create table if not exists sb_calls (
 create index if not exists sb_calls_waiting_idx
   on sb_calls (queue, priority desc, enqueued_at, id) where status = 'waiting';
 create index if not exists sb_calls_recent_idx on sb_calls (enqueued_at desc);
+create index if not exists sb_calls_caller_idx on sb_calls (caller, enqueued_at);
+create index if not exists sb_calls_agent_idx on sb_calls (agent_id, answered_at) where answered_at is not null;
 
 alter table sb_agents add column if not exists role text not null default 'agent';
 do $$ begin
